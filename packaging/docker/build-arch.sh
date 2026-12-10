@@ -3,9 +3,9 @@
 set -euo pipefail
 mkdir -p /build /out
 if [ ! -d /build/src/.git ]; then
-    git -c safe.directory=/source -c safe.directory=/source/.git clone --no-hardlinks /source /build/src
+    git clone /source/layer.bundle /build/src
 else
-    git -c safe.directory='*' -C /build/src fetch /source HEAD
+    git -c safe.directory='*' -C /build/src fetch /source/layer.bundle HEAD
     git -c safe.directory='*' -C /build/src reset --hard FETCH_HEAD
 fi
 chown -R builder:builder /build /out

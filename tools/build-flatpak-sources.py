@@ -110,10 +110,39 @@ OMIT_VENDOR_COMPILED = {
     ('windows_x86_64_gnu', '0.52.6', 'lib/libwindows.0.52.0.a'): '33f0f658b3d2108a4b7ba7809e2dcb5ad0431d9c474be5adc5efa2944f24f665',
     ('windows_x86_64_gnullvm', '0.52.6', 'lib/libwindows.0.52.0.a'): '7d7617eae9e20e8026c39861f3c59906772bc8370996b9de45d12f53e4c78465',
     ('windows_x86_64_msvc', '0.52.6', 'lib/windows.0.52.0.lib'): '24d8cbc445955b0d48041948a3c71ce2cddb948c089b25ec7106fadd9f3efde0',
+    ('libloading', '0.9.0', 'tests/nagisa32.dll'): '5c69b2bd9c8a6ad04165c221075fc9fade1dd66ca697399ace528a5a62328e36',
+    ('libloading', '0.9.0', 'tests/nagisa64.dll'): 'e20b95e3036f3289421abd100760874d4f455afd33c3b5b64fec56b191f7d477',
+    ('windows_aarch64_gnullvm', '0.48.5', 'lib/libwindows.0.48.5.a'): 'fdc7fa0ef085541b215d2507976a897b43b47c2c696f12110fe6d3d5900fae3d',
+    ('windows_aarch64_msvc', '0.48.5', 'lib/windows.0.48.5.lib'): '1ffc48ce9284b9b7f44ded02a9b1946b0d1ebc60b0955fdcf9a241acd3280dbc',
+    ('windows_i686_gnu', '0.48.5', 'lib/libwindows.0.48.5.a'): 'e99309212458a472fb569b8ab1b9f928f7d38581679b7b9b5ce711570a98569c',
+    ('windows_i686_msvc', '0.48.5', 'lib/windows.0.48.5.lib'): '9658e397a48978851c853361112c43f5f806901b0f35e1d102f5db3a5f2de6ac',
+    ('windows_x86_64_gnu', '0.48.5', 'lib/libwindows.0.48.5.a'): '7fd6c3f76f684bd6fda675b9fe190e0719e99d757c45fdf4a36c11105cd9c9b3',
+    ('windows_x86_64_gnullvm', '0.48.5', 'lib/libwindows.0.48.5.a'): '13d4ca44fe2ed53a42d3b697818344ba631daeea9c59b834d1495c72f5fee741',
+    ('windows_x86_64_msvc', '0.48.5', 'lib/windows.0.48.5.lib'): '6ebeba999507cb792a7220b6fe751324d05564fc8e867d5804496c6e733a4468',
     ('wit-bindgen', '0.57.1', 'wasi-cli@0.2.0.wasm'): '60b274319c9dce183269a0e3ad922b8ee4ead915f34d171de9da23a390863119',
     ('wit-bindgen', '0.57.1', 'src/rt/libwit_bindgen_cabi.a'): 'a18a4de12821dd777e6003625cc33896984a91a55bbf03c70abc5675842c60c1',
     ('wit-bindgen', '0.57.1', 'src/rt/wit_bindgen_cabi_realloc.o'): 'f5bef0033f3baaada79949e9c8e506d1de1722259c24dc752d2084784317f8de',
     ('wit-bindgen', '0.57.1', 'src/rt/wit_bindgen_cabi_wasip3.o'): '76a7b6bf1529c2657f0e7620a443db23294647b009916df1b3b55646879ef61a',
+}
+
+
+# Complete pinned file manifests for Windows-only objects in these crates.
+OMIT_VENDOR_GROUPS = {
+    ('ring', '0.17.14'): (
+        'fce7afa6c1ee3a0c52d66cb4eeb59458d1bc2cf0387f1fb1b7f81be8780199f0',
+        re.compile(r'pregenerated/[^/]+-(?:nasm|win32n)\.o'),
+        'Windows NASM objects. Linux builds use the included assembly sources.',
+    ),
+    ('winapi-i686-pc-windows-gnu', '0.4.0'): (
+        '78becd75c6da6669d23209422c48956ea4bdc051102e2221369437de3c1ec2ff',
+        re.compile(r'lib/libwinapi_[^/]+\.a'),
+        'Windows import libraries from a target-only crate.',
+    ),
+    ('winapi-x86_64-pc-windows-gnu', '0.4.0'): (
+        'd4c3efe40c0961fdfe3a77b61ae3f16c96cfbf3c4177a3e223048f1721f490d9',
+        re.compile(r'lib/libwinapi_[^/]+\.a'),
+        'Windows import libraries from a target-only crate.',
+    ),
 }
 
 
@@ -127,6 +156,9 @@ def sanitize_vendor(vendor: Path):
         checksum_path = crate/'.cargo-checksum.json'
         original_checksum = digest(checksum_path)
         checksum = json.loads(checksum_path.read_text())
+        group = OMIT_VENDOR_GROUPS.get((name, version))
+        if group and hashlib.sha256(json.dumps(checksum, sort_keys=True, separators=(',', ':')).encode()).hexdigest() != group[0]:
+            raise RuntimeError('Vendor file manifest differs from the reviewed crate: '+crate.name)
         removed = []
         for path in sorted(crate.rglob('*')):
             if not path.is_file():
@@ -137,11 +169,14 @@ def sanitize_vendor(vendor: Path):
             if not kind:
                 continue
             original_sha = hashlib.sha256(data).hexdigest()
-            if OMIT_VENDOR_COMPILED.get((name, version, relative)) != original_sha:
+            grouped = group and group[1].fullmatch(relative)
+            if not grouped and OMIT_VENDOR_COMPILED.get((name, version, relative)) != original_sha:
                 raise RuntimeError('Unreviewed compiled vendor artifact; no source archive produced: '+crate.name+'/'+relative)
             if checksum['files'].get(relative) != original_sha:
                 raise RuntimeError('Vendor fixture checksum differs from Cargo manifest: '+crate.name+'/'+relative)
-            if name == 'libloading':
+            if grouped:
+                reason = group[2]
+            elif name == 'libloading':
                 reason = 'Windows-only ordinal-loading test DLL; tests/windows.rs is cfg(windows) and remains included.'
             elif name.startswith('windows_'):
                 reason = 'Windows import library; this target-specific crate is unused by the Linux build.'
