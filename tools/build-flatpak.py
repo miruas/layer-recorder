@@ -445,6 +445,8 @@ def build_script(args: argparse.Namespace, paths: dict[str, Path | str], version
         "cargo build -j \"$LAYER_JOBS\" --locked --release --manifest-path native/recorder/Cargo.toml",
         "",
         "# Build the integrated Layer window against this SDK's shared FFmpeg.",
+        f". /usr/lib/sdk/{clang}/enable.sh",
+        f"export CLANG_PATH=/usr/lib/sdk/{clang}/bin/clang",
         f"LIBCLANG_PATH=/usr/lib/sdk/{clang}/lib CARGO_BUILD_JOBS=\"$LAYER_JOBS\" LAYER_EDITOR_BIN_DIR=\"$LAYER_STAGE/bin\" python3 tools/build-native.py layer-editor",
         "",
         "# The fork is configured exactly like the official GSR Flatpak: static FFmpeg",
