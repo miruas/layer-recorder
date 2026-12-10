@@ -1,10 +1,10 @@
 # Layer — GPU Screen Recorder fork
 
-A **GPL-3.0-only source fork of GPU Screen Recorder**, with a native independent-track editor. The original recorder is developed by dec05eba; its source, copyright notices and Git history are preserved here. See [upstream provenance and fork changes](UPSTREAM.md).
+A **GPL-3.0-only source fork of GPU Screen Recorder**, with independent-track capture and Concat editing. The original recorder is developed by dec05eba; its source, copyright notices and Git history are preserved here. See [upstream provenance and fork changes](UPSTREAM.md).
 
-Layer is a native Linux recorder and independent-track video editor. Capture displays and application audio separately, keep the last minute or five minutes in RAM, then decide which screens and sounds belong in the final video.
+Layer is a native Linux recorder with a recording library and a Concat editor integration. Capture displays and application audio separately, keep the last minute or five minutes in RAM, then decide which screens and sounds belong in the final video.
 
-Layer supports NVIDIA NVENC and AMD/Intel VA-API paths. The library and editor share one native Rust window; no browser or Qt runtime is required. A **Rust GSR-only core** supervises capture. GSR discovers sources; Hyprland, Sway and X11 metadata are optional adapters. Other desktop/session paths have explicit verification limits in the [compatibility matrix](docs/GSR_COMPATIBILITY.md).
+Layer supports NVIDIA NVENC and AMD/Intel VA-API paths. The native Rust library opens recordings in the upstream Concat desktop app. A **Rust GSR-only core** supervises capture. GSR discovers sources; Hyprland, Sway and X11 metadata are optional adapters. Other desktop/session paths have explicit verification limits in the [compatibility matrix](docs/GSR_COMPATIBILITY.md).
 
 [GSR features, Layer gaps and Hyprland separation](docs/GSR_COMPATIBILITY.md)
 
@@ -29,13 +29,8 @@ See [GPU support and driver setup](docs/GPU_SUPPORT.md) for profiles, limitation
 - Configurable **RAM replay ring**, with separate short/long save presets (60 and 300 seconds by default). Normal recording and replay can run together.
 - Time-window source filtering: retired or genuinely silent application streams are omitted from new saves; microphone tracks remain available.
 - Readable audio roles such as **Discord — Voice chat**, **Discord — Media** and **Notifications**, when exposed separately by PipeWire.
-- Recording library and native Studio with independent video/audio tracks, move/trim/split, snapping, zoom, multi-selection, copy/paste, undo/redo and source-preserving append/overlay imports.
-- Display composition, source/canvas crop, transforms and keyframes, layout presets, opacity, borders, color controls, LUTs and stabilization.
-- Timed titles, editable drawings, blackout/blur/pixelation and optical-flow privacy tracking.
-- SRT import/export and optional **offline** automatic subtitles with whisper.cpp.
-- Independent audio gain/keyframes, fades, denoise, normalization and microphone voiceover.
-- Variable speed segments, reverse/freeze, proxies, rendered audiovisual preview and frame stepping.
-- Configurable video, audio-only, batch and PNG exports. Original recording files are preserved.
+- Recording library that opens editable video and audio tracks in [Concat](https://github.com/jub0t/Concat). Concat handles preview, trim, split, effects and export while Layer keeps the capture files.
+- Explicit access to the legacy Layer editor for older projects with Layer-only effects and captions.
 - Optional GSR Alt+Z integration with mirrored record/replay shortcuts. Normal save successes remain silent; errors stay visible.
 
 ## Download and install
@@ -76,6 +71,7 @@ Add `~/.local/bin` to your session's PATH. Keep the checkout and virtual environ
 
 ```sh
 layer doctor
+layer install-concat
 layer ui
 layer replay
 layer save-1
@@ -97,7 +93,7 @@ Preferences live in `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. The co
 - [JSON schema](examples/settings.schema.json)
 - [Every setting explained](docs/CONFIGURATION.md)
 - [Advanced GSR CLI compatibility](docs/GSR_CLI.md)
-- [Quick export and encoding speed](docs/FAST_EXPORT.md)
+- [Legacy Layer export and encoding speed](docs/FAST_EXPORT.md)
 
 ```sh
 layer config show
@@ -110,7 +106,7 @@ layer config init --profile amd
 
 ## Recording, editing and shortcuts
 
-Enable replay, record normally, or use the optional desktop bindings. Select a saved recording in the library to edit it in the same window. Toggle tracks to exclude a screen or sound, then export an ordinary video file.
+Enable replay, record normally, or use the optional desktop bindings. Select a recording in the library to open it in Concat with its source timing and separate audio tracks. Concat saves edits in its own project and exports the finished video.
 
 [Recording and editor guide](docs/USAGE.md) · [Optional GSR menu and hotkey integration](docs/INTEGRATION.md) · [Suggested Hyprland bindings](examples/hyprland.conf)
 

@@ -33,6 +33,7 @@ struct Recording {
 enum Message {
     Font(Vec<u8>),
     Opened(u64, Result<Document, String>),
+    ConcatOpened(Result<(), String>),
     SourceRates(u64,PathBuf,Value),
     Gsr(GsrAction, Result<Value, String>),
     ScreenshotSaved(Result<PathBuf, String>),
@@ -48,6 +49,7 @@ enum Message {
 struct UnderlayKey {path:PathBuf,base:u64,position:u64,size:[u32;2]}
 struct Studio {
     root: PathBuf,
+    legacy_editor: bool,
     cfg: Value,
     settings_polling: bool,
     settings_revision:u64,
@@ -187,6 +189,7 @@ impl Studio {
         screenshot: Option<PathBuf>,
         qa_after: f64,
         qa_actions: bool,
+        legacy_editor: bool,
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
         let build_started=Instant::now();
@@ -242,6 +245,7 @@ impl Studio {
         };
         let mut s = Self {
             root,
+            legacy_editor,
             cfg,
             settings_polling: false,
             settings_revision:0,
@@ -437,6 +441,36 @@ impl Studio {
         });
     }
     fn open(&mut self, path: &Path) {
+        if !self.legacy_editor {
+            if self.opening {
+                return;
+            }
+            let path = match std::path::absolute(path) {
+                Ok(path) => path,
+                Err(error) => { self.error = error.to_string(); return; }
+            };
+            self.opening = true;
+            let root = self.root.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let result = (|| -> Result<()> {
+                    let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
+                    let output = Command::new(python)
+                        .args(["-m", "katman.concat_bridge"])
+                        .arg(path)
+                        .current_dir(root)
+                        .output()
+                        .context("Could not start the Concat bridge")?;
+                    if !output.status.success() {
+                        let message = String::from_utf8_lossy(&output.stderr);
+                        anyhow::bail!("{}", message.trim());
+                    }
+                    Ok(())
+                })();
+                let _ = tx.send(Message::ConcatOpened(result.map_err(|error| format!("{error:#}"))));
+            });
+            return;
+        }
         if self.voiceover_open{self.voiceover_error="Finish or cancel the voiceover before opening another recording.".into();return;}
         for(id,op,_)in &self.jobs.running{if op=="waveforms"{self.jobs.cancel(*id);}}
         self.open_generation += 1;
@@ -760,6 +794,13 @@ impl Studio {
                     let current=self.document.as_ref().map(|doc|self.preview_settings.fps(&doc.model,&doc.project));
                     if generation==self.open_generation&&previous!=current&&self.preview_settings.frame_rate==crate::preview_settings::FrameRate::Source&&self.playback.is_some(){self.playback=None;self.playback_base=None;self.play(ctx);}
                 }
+                Message::ConcatOpened(result) => {
+                    self.opening = false;
+                    match result {
+                        Ok(()) => self.error.clear(),
+                        Err(error) => self.error = error,
+                    }
+                }
                 Message::Opened(generation, result) => {
                     if generation == self.open_generation { self.opened(result); }
                 }
@@ -1047,7 +1088,7 @@ impl Studio {
         let compact=ctx.viewport_rect().width()<1000.;let state=CaptureState::from_status(&self.status);let mut action=None;
         egui::TopBottomPanel::top("recording").exact_height(52.).show(ctx,|ui|{
             ui.add_space(6.);ui.horizontal(|ui|{
-                ui.add_space(8.);ui.label(RichText::new(if compact {"Layer"}else{"Layer editor"}).size(18.).strong());ui.add_space(12.);
+                ui.add_space(8.);ui.label(RichText::new(if compact || !self.legacy_editor {"Layer"}else{"Layer editor"}).size(18.).strong());ui.add_space(12.);
                 if ui.selectable_label(self.library_open||self.document.is_none(),"Recordings").on_hover_text("Browse your recordings").clicked(){self.library_open=!self.library_open;}
                 ui.separator();
                 ui.add_enabled_ui(!self.gsr_busy,|ui|{
@@ -1114,10 +1155,12 @@ impl Studio {
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui|{
-                                    let mut checked=self.batch_selected.contains(&record.path);
-                                    let check=ui.checkbox(&mut checked, "").on_hover_text("Select for batch export");
-                                    check.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Checkbox,ui.is_enabled(),checked,format!("Select {} for batch export",record.name)));
-                                    if check.changed(){if checked{self.batch_selected.insert(record.path.clone());}else{self.batch_selected.remove(&record.path);}}
+                                    if self.legacy_editor {
+                                        let mut checked=self.batch_selected.contains(&record.path);
+                                        let check=ui.checkbox(&mut checked, "").on_hover_text("Select for batch export");
+                                        check.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Checkbox,ui.is_enabled(),checked,format!("Select {} for batch export",record.name)));
+                                        if check.changed(){if checked{self.batch_selected.insert(record.path.clone());}else{self.batch_selected.remove(&record.path);}}
+                                    }
                                     ui.label(RichText::new(&record.name).strong());
                                 });
                                 ui.label(
@@ -1140,7 +1183,7 @@ impl Studio {
                             })
                             .response;
                         let click =
-                            ui.interact(Rect::from_min_max(response.rect.min+Vec2::new(36.,0.),response.rect.max), ui.id().with(&record.path), Sense::click());
+                            ui.interact(Rect::from_min_max(response.rect.min+Vec2::new(if self.legacy_editor {36.} else {0.},0.),response.rect.max), ui.id().with(&record.path), Sense::click());
                         if click.clicked() {
                             open = Some(record.path.clone());
                         }
@@ -1154,7 +1197,7 @@ impl Studio {
                     if ui.button("Open recording…").clicked() {
                         self.choose("open", false);
                     }
-                    if ui.add_enabled(!self.batch_selected.is_empty()&&!self.jobs.busy(),egui::Button::new(format!("Batch export {}…",self.batch_selected.len()))).clicked(){self.batch_mode=true;self.export_open=true;}
+                    if self.legacy_editor && ui.add_enabled(!self.batch_selected.is_empty()&&!self.jobs.busy(),egui::Button::new(format!("Batch export {}…",self.batch_selected.len()))).clicked(){self.batch_mode=true;self.export_open=true;}
                     ui.label(
                         RichText::new(format!("{} recordings", self.library.len()))
                             .small()
@@ -1956,9 +1999,9 @@ impl eframe::App for Studio {
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.3);
-                    ui.heading(if self.opening { "Opening recording…" } else { "Your recordings, ready to edit" });
+                    ui.heading(if self.opening { "Opening recording…" } else { "Your recordings" });
                     ui.add_space(10.);
-                    ui.label("Capture with GPU Screen Recorder. Edit and archive in Layer.");
+                    ui.label(if self.legacy_editor { "Open a Layer recording." } else { "Choose a recording to edit it in Concat." });
                     ui.label("Select a recording from the library, or use Capture to save a replay.");
                     ui.add_space(6.);
                     gsr_controls::hint(ui);
@@ -2061,7 +2104,8 @@ pub fn run() -> Result<()> {
             .to_path_buf(),
     );
     let open = value("--project").map(PathBuf::from);
-    let Some(instance) = ipc::instance(open.clone())? else {
+    let legacy_editor = args.iter().any(|arg| arg == "--legacy-editor" || arg.starts_with("--qa-"));
+    let Some(instance) = ipc::instance(open.clone(), legacy_editor)? else {
         return Ok(());
     };
     let screenshot = value("--qa-screenshot").map(PathBuf::from);
@@ -2091,7 +2135,7 @@ pub fn run() -> Result<()> {
         options,
         Box::new(move |cc| {
             Ok(Box::new(Studio::new(
-                root, instance, open, screenshot, after, qa_actions, cc,
+                root, instance, open, screenshot, after, qa_actions, legacy_editor, cc,
             )))
         }),
     )

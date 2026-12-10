@@ -18,11 +18,30 @@ Replay and ordinary recording can run together. Saving does not stop replay or s
 
 Displays and available audio sources are captured independently for selection afterward. PipeWire application/role streams are discovered dynamically. New saves omit application sources outside their saved time window and genuinely silent application tracks; microphones remain selectable. Voice/media separation requires the application to expose separate streams. PulseAudio fallback captures separate devices, with a warning that per-application selection is unavailable; restart capture to refresh that device inventory.
 
-## One library and editor window
+## Edit a recording in Concat
 
-Choose a recording in the archive to edit it in the same native window. The library remains on the left; the composition and timeline are central, with Clip, Video, Audio, Objects, Captions and Canvas inspector tabs on the right. Opening another recording replaces the active document rather than launching a second editor.
+Run `layer install-concat` once, then select a recording in the Layer library.
+You can also run `layer ui /path/to/project.katman`. Layer creates a Concat
+project and opens the upstream Concat editor. Each display and sound has its
+own editable track with the original source offset. The handoff reads source
+media in place. Save, edit and export in Concat.
 
-Edits save automatically and preserve original media. Undo/Redo covers edit decisions. Keep `project.katman` and its `media/` folder together.
+To cut synchronized tracks together, park the playhead on the cut, select the
+clips crossing it, and use Concat’s **Delete Left** or **Delete Right** actions
+(default **Q** and **W**). With the timeline focused, **Ctrl+A** selects all
+clips in a simple recording. Dragging a clip edge edits that individual clip.
+
+Layer reopens the existing Concat project on the next click. Its documents
+live in `${XDG_DATA_HOME:-~/.local/share}/katman/concat-projects`. Keep
+`project.katman` and its media at their original paths so Concat can find them.
+Follow Concat’s UI to export or to save a separate project.
+
+## Legacy Layer projects
+
+Launch `layer ui /path/to/project.katman --legacy-editor` to continue a Layer
+project with effects the bridge cannot translate, including Layer-only
+captions, privacy effects and animated clip properties. The instructions
+below apply to that legacy editor. All Concat edits stay in the Concat project.
 
 ## Timeline and composition
 

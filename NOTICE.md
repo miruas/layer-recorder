@@ -14,3 +14,9 @@ Corresponding upstream license texts are in `licenses/`. Public source URLs and 
 The bundled GPU Screen Recorder source is in `upstream/gpu-screen-recorder`; its full public ancestry is included through the subtree import. The Flatpak build also packages FFmpeg, x264, x265, libaom, libass, vid.stab, libdrm, the legacy Intel VA-API driver, Pillow, NumPy and OpenCV. Each retains its original license and notices in the package. OpenCV is built without a separate FFmpeg decoder. Pillow and NumPy are built from verified source distributions against the SDK; no wheel-vendored codec or BLAS/Fortran libraries are bundled. The native interface uses eframe/egui and has no Qt dependency. Layer is not affiliated with GPU vendors or the upstream recording projects.
 
 The Rust core and editor statically link the dependency versions recorded in `native/recorder/Cargo.lock` and `native/editor/Cargo.lock`. Binary packages include their original license texts under `licenses/layer-recorder/rust`; corresponding-source archives include vendored crate sources. Earlier wf-recorder helper integration was removed in 0.7.
+
+[Concat v0.2.14](https://github.com/jub0t/Concat/tree/ef21b1520bb72fd49f6db26191f80784f0ab491f)
+is a separate AGPL-3.0-or-later desktop application. Layer exchanges a project
+file with Concat and launches the upstream executable. The optional installer
+downloads the corresponding upstream AppImage. Layer’s source and release
+packages do not include Concat binaries.

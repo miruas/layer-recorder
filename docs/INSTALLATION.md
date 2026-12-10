@@ -71,6 +71,19 @@ If using distribution Python packages instead, skip the virtual environment/pip 
 
 The installer creates `~/.local/bin/layer`, a compatible `katman` launcher, desktop/MIME entries and `katman.service`. It does not start recording unless you request service startup and enable replay. It does not overwrite an unrelated installation's launchers or rewrite your Hyprland settings.
 
+## Concat editor
+
+Run `layer install-concat` to install the pinned [Concat v0.2.14](https://github.com/jub0t/Concat/releases/tag/v0.2.14)
+Linux build. Layer verifies the upstream SHA-256 and extracts it in the user's
+data directory, so it needs neither FUSE nor a system-wide installation. If
+you already have Concat on PATH, Layer can use it. Set `LAYER_CONCAT` to an
+executable path to select a specific build that supports edition 1
+`project.concat` files and `--project`.
+
+On Flatpak, use `flatpak run io.github.miruas.Layer install-concat` to stage the
+same package in Layer's user data. Layer uses its existing host helper
+permission to launch the editor on the host.
+
 ## First run
 
 ```sh
