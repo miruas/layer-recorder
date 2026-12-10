@@ -1,27 +1,34 @@
 # Quick original-video export
 
-Drag a clip's left or right edge to shorten it and preview the cut while dragging.
-The **Edit** menu also offers **Trim start to playhead** and **Trim end to
-playhead**. Trim edits are undoable and preserve the source files.
+Drag a clip’s left or right edge to shorten it and preview the cut. The
+timeline shows the kept duration while dragging. **Trim start** and **Trim end**
+cut to the playhead. **In** and **Out** preview the first and last kept frames.
+**Link audio** is on by default and applies video trims to synchronized audio
+from the same recording. Turn it off for an independent edit. The linked
+change is one undo step and preserves source files.
 
-In **Export**, **Copy original video when possible** tries packet-copy first.
-It preserves the original codec, frame rate, resolution and encoded video
-quality. Selected independent audio clips retain their timing and gain and are
-mixed to 48 kHz AAC at 192 kbps.
+In **Export**, **Smart cut & concat** preserves the original codec, frame rate
+and resolution when it can copy the video. A cut on a seekable keyframe
+copies the entire selected range. If an in-point falls between keyframes, the
+native worker adapts the
+[LosslessCut Smart Cut workflow](https://github.com/mifi/lossless-cut/blob/717376cfb3ba172e87a687ee8a29b2f3bd5cca4c/src/renderer/src/smartcut.ts).
+It encodes only the frames before the next keyframe, then joins them to the
+original video packets. Cuts entirely within one GOP may need to encode all
+the selected frames. Selected independent audio clips retain their timing
+and gain and are mixed to 48 kHz AAC at 192 kbps.
 
 Quick export accepts a contiguous sequence of unmodified, canvas-sized video
-clips starting at zero. The native worker adapts the
-[LosslessCut stream-copy concat workflow](https://github.com/mifi/lossless-cut/blob/717376cfb3ba172e87a687ee8a29b2f3bd5cca4c/src/renderer/src/hooks/useFfmpegOperations.ts)
-to Layer's existing FFmpeg pipeline. FFprobe checks geometry, display metadata,
-codec configuration and cut boundaries before handing the ranges to FFmpeg.
-Cuts and joins currently require compatible H.264, HEVC or AV1 video-only
-sources with zero start timestamps and no reordered frames. An in-point must
-land on a seekable keyframe and an out-point on a frame boundary or the source
-end. A single complete video retains the direct remux path.
+clips starting at zero. FFprobe checks geometry, display metadata, codec
+configuration and cut boundaries. Joining or cutting requires compatible
+zero-start, video-only streams without reordered frames. Packet-copy supports
+H.264, HEVC and AV1. Partial encoding supports progressive, 8-bit SDR H.264
+and HEVC when the required boundary segment is at most four seconds. A single
+complete video keeps the direct remux path.
 
-The desktop export uses the selected render settings when the sources or cuts
-cannot be copied safely. Timeline gaps, overlaps, transforms, captions and
-effects also use the accurate renderer. MP4, MOV and MKV support packet-copy
+The desktop export uses the selected render settings when a source cannot
+use either fast path or when the project has timeline gaps, overlaps,
+transforms, captions or effects. The editor reports whether it copied,
+partially encoded, or rendered the video. MP4, MOV and MKV are available
 when the container accepts the source codec. Outputs publish only after
 completion. Cancellation removes temporary media and existing output files are
 protected.
@@ -53,6 +60,13 @@ redundant final scale/pad operations are omitted only when proven equivalent.
 Generated-media regressions compare optimized and reference frames byte for byte.
 
 ## Example measurements
+
+On one 18.33-second 1080p60 HEVC Layer capture with four independent audio
+tracks, Smart Cut took 0.76 seconds, HEVC NVENC render took 3.23 seconds, and
+libx264 render took 11.25 seconds (median of three runs each). The start fell
+between keyframes.
+Smart Cut encoded 58 of 1,100 video frames. The remaining 1,042 decoded
+frames matched the source pixel for pixel.
 
 Joining two cuts into a three-second, 1920 × 1080, 60 FPS H.264 MP4 took a
 median of 0.206 seconds through packet-copy concat and 0.984 seconds through

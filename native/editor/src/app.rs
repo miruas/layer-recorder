@@ -120,6 +120,7 @@ struct Studio {
     advanced_draft: Value,
     advanced_saved: bool,
     export_fast: bool,
+    export_status: String,
     export_preset: String,
     export_audio: bool,
     export_fps: u32,
@@ -157,6 +158,7 @@ struct Studio {
     trim_anchor: Option<(f32, f64)>,
     timeline_zoom:f32,
     timeline_snap:bool,
+    link_audio: bool,
     crossfade_seconds:f64,
 }
 fn number(v: &Value, key: &str, default: f64) -> f64 {
@@ -169,6 +171,23 @@ fn timecode(t: f64) -> String {
     } else {
         format!("{}:{:02}", t / 60, t % 60)
     }
+}
+fn cut_time(t: f64) -> String {
+    let ms = (t.max(0.) * 1000.).round() as u64;
+    format!("{}.{:03}", timecode((ms / 1000) as f64), ms % 1000)
+}
+fn playhead_inside_clip(doc: &Document) -> bool {
+    doc.selected_clip().is_some_and(|clip| {
+        let start = number(clip, "start", 0.);
+        let length = model::clip_duration(clip);
+        length > 0.04 && doc.position > start && doc.position < start + length
+    })
+}
+fn trim_at_playhead(doc: &mut Document, left: bool, link_audio: bool) -> anyhow::Result<()> {
+    let clip = doc.selected_clip().context("Select a timeline clip first.")?;
+    let start = number(clip, "start", 0.);
+    let edge = if left { start } else { start + model::clip_duration(clip) };
+    doc.trim_selected(left, doc.position - edge, link_audio)
 }
 fn button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response {
     let label=if primary{RichText::new(text).color(Color32::from_rgb(19,31,28))}else{RichText::new(text)};
@@ -298,6 +317,7 @@ impl Studio {
             export_quality: 20,
             advanced_draft: json!({}),advanced_saved:false,
             export_fast: true,
+            export_status: String::new(),
             export_preset: "fast".into(),
             export_audio: false,
             export_fps: 60,
@@ -323,7 +343,7 @@ impl Studio {
             output_frame: None,
             drag_origin: None,
             trim_anchor: None,
-            timeline_zoom:1.,timeline_snap:true,crossfade_seconds:0.5,
+            timeline_zoom:1.,timeline_snap:true,link_audio:true,crossfade_seconds:0.5,
         };
         s.advanced_draft=s.cfg.get("capture_advanced").cloned().unwrap_or_else(||json!({}));
         s.export_codec = s.cfg["export_codec"].as_str().unwrap_or("libx264").into();
@@ -664,6 +684,7 @@ impl Studio {
             request["model"] = doc.model.clone();
             request["position"] = json!(doc.position);
             self.progress = 0.;
+            if op == "export" { self.export_status.clear(); }
             let id=self.jobs.start_after(&self.root, op, request, self.saver.barrier(doc.path.clone()));
             self.job_context.insert(id,(doc.path.clone(),doc.revision));
         }
@@ -894,6 +915,19 @@ impl Studio {
                     }
                     match result {
                         Ok(data) => match op.as_str() {
+                            "export" => {
+                                self.progress = 1.;
+                                self.export_status = match data["method"].as_str() {
+                                    Some("video_smart_cut") => format!("Exported · {} boundary frames encoded", data["encoded_boundary_frames"].as_u64().unwrap_or(0)),
+                                    Some("video_concat_copy" | "video_stream_copy") => "Exported · original video copied".into(),
+                                    Some("audio_only") => "Exported · audio only".into(),
+                                    _ => "Exported · rendered video".into(),
+                                };
+                                if let Some(name) = data["file"].as_str().and_then(|path| Path::new(path).file_name()) {
+                                    self.export_status.push_str(" · ");
+                                    self.export_status.push_str(&name.to_string_lossy());
+                                }
+                            }
                             "capture_settings"=>{self.cfg["capture_advanced"]=data["capture_advanced"].clone();self.advanced_saved=true;},
                             "waveforms"=>{for item in data["items"].as_array().into_iter().flatten(){if let (Some(id),Some(seconds),Some(peaks))=(item["source_id"].as_str(),item["duration"].as_f64(),item["peaks"].as_array()){if seconds>0.{self.waveforms.insert(id.into(),(seconds,peaks.iter().map(|v|v.as_f64().unwrap_or(0.) as f32).collect()));}}}},
                             "frame" => {
@@ -1186,13 +1220,7 @@ impl Studio {
             ui.menu_button("Edit",|ui|{
                 for(label,op)in[("Undo","undo"),("Redo","redo"),("Remove selected","delete")]{if ui.button(label).clicked(){operation=Some(op);ui.close();}}
                 ui.separator();
-                let inside_clip = self.document.as_ref().is_some_and(|doc| {
-                    doc.selected_clip().is_some_and(|clip| {
-                        let start = number(clip, "start", 0.);
-                        let end = start + model::clip_duration(clip);
-                        doc.position > start && doc.position < end
-                    })
-                });
+                let inside_clip = self.document.as_ref().is_some_and(playhead_inside_clip);
                 for (label, op) in [("Trim start to playhead", "trim_start"), ("Trim end to playhead", "trim_end")] {
                     if ui.add_enabled(inside_clip, egui::Button::new(label)).clicked() {
                         operation = Some(op);
@@ -1230,14 +1258,9 @@ impl Studio {
                         }
                     }
                     "trim_start" | "trim_end" => {
-                        if let Some(clip) = doc.selected_clip() {
-                            let left = op == "trim_start";
-                            let start = number(clip, "start", 0.);
-                            let edge = if left { start } else { start + model::clip_duration(clip) };
-                            if let Err(error) = doc.trim_selected(left, doc.position - edge) {
-                                self.error = error.to_string();
-                                return;
-                            }
+                        if let Err(error) = trim_at_playhead(doc, op == "trim_start", self.link_audio) {
+                            self.error = error.to_string();
+                            return;
                         }
                     }
                     "delete" => doc.delete_selected(),
@@ -1460,19 +1483,62 @@ impl Studio {
         }
         egui::TopBottomPanel::bottom("timeline")
             .resizable(true)
-            .default_height(185.)
+            .default_height(226.)
             .min_height(140.)
             .show(ctx, |ui| {
                 ui.add_space(7.);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Timeline").strong());
-                    ui.checkbox(&mut self.timeline_snap,"Snap").on_hover_text("Snap moved clips to frames, clip edges and the playhead");
-                    ui.add(egui::DragValue::new(&mut self.timeline_zoom).range(1. ..=16.).speed(0.1).prefix("Zoom ").suffix("×"));
-                    if ui.small_button("Fit").clicked(){self.timeline_zoom=1.;}
-                });
                 let Some(doc) = &mut self.document else {
                     return;
                 };
+                let mut trim_to_playhead = None;
+                let mut jump_to_edge = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Timeline").strong());
+                    ui.checkbox(&mut self.link_audio, "Link audio")
+                        .on_hover_text("Trim the synchronized audio tracks with their recording’s video.");
+                    ui.checkbox(&mut self.timeline_snap, "Snap")
+                        .on_hover_text("Snap trim points to frames and moved clips to nearby edges.");
+                    ui.add(egui::DragValue::new(&mut self.timeline_zoom).range(1. ..=16.).speed(0.1).prefix("Zoom ").suffix("×"));
+                    if ui.small_button("Fit").clicked() { self.timeline_zoom = 1.; }
+                    ui.separator();
+                    let can_trim = playhead_inside_clip(doc);
+                    for (left, label) in [(true, "Trim start"), (false, "Trim end")] {
+                        if ui.add_enabled(can_trim, egui::Button::new(label).small())
+                            .on_hover_text(if left { "Trim the selected clip’s start to the playhead" }
+                                else { "Trim the selected clip’s end to the playhead" }).clicked()
+                        {
+                            trim_to_playhead = Some(left);
+                        }
+                    }
+                    if let Some(clip) = doc.selected_clip() {
+                        let start = number(clip, "start", 0.);
+                        let length = model::clip_duration(clip);
+                        if ui.small_button(format!("In {}", cut_time(start)))
+                            .on_hover_text("Preview the first kept frame").clicked()
+                        {
+                            jump_to_edge = Some(start);
+                        }
+                        if ui.small_button(format!("Out {}", cut_time(start + length)))
+                            .on_hover_text("Preview the last kept frame").clicked()
+                        {
+                            let frame = 1. / number(&doc.model, "fps", 60.).max(1.);
+                            jump_to_edge = Some(start + (length - frame).max(0.));
+                        }
+                    }
+                });
+                if let Some(time) = jump_to_edge {
+                    doc.position = time;
+                    self.playback = None;
+                    self.playback_base = None;
+                    self.frame_due = Some(Instant::now());
+                }
+                if let Some(left) = trim_to_playhead {
+                    match trim_at_playhead(doc, left, self.link_audio) {
+                        Ok(()) => self.changed(),
+                        Err(error) => self.error = error.to_string(),
+                    }
+                    return;
+                }
                 let total = model::duration(&doc.model).max(1.);
                 let label_width = 160.;
                 let width = (ui.available_width() - label_width - 8.).max(200.)*self.timeline_zoom;
@@ -1607,7 +1673,24 @@ impl Studio {
                                         time.clamp(start + 0.04, start + length)
                                     };
                                     if edge.dragged() {
-                                        let guide = bar.left() + time as f32 * px;
+                                        let guide = (bar.left() + time as f32 * px)
+                                            .clamp(clip_rect.left(), clip_rect.right());
+                                        let removed = if left_edge {
+                                            Rect::from_min_max(clip_rect.min, Pos2::new(guide, clip_rect.bottom()))
+                                        } else {
+                                            Rect::from_min_max(Pos2::new(guide, clip_rect.top()), clip_rect.max)
+                                        };
+                                        ui.painter().rect_filled(removed, 2., Color32::from_black_alpha(152));
+                                        let kept = if left_edge { start + length - time } else { time - start };
+                                        let badge = format!("{} kept", cut_time(kept));
+                                        let galley = ui.painter().layout_no_wrap(badge, egui::FontId::proportional(12.), Color32::WHITE);
+                                        let badge_center = Pos2::new(
+                                            guide.clamp(ruler.left() + label_width + galley.size().x / 2., ruler.right() - galley.size().x / 2.),
+                                            ruler.center().y,
+                                        );
+                                        let badge_rect = Rect::from_center_size(badge_center, galley.size());
+                                        ui.painter().rect_filled(badge_rect.expand2(Vec2::new(5., 2.)), 3., Color32::from_rgb(36, 48, 49));
+                                        ui.painter().galley(badge_rect.min, galley, Color32::WHITE);
                                         ui.painter().line_segment(
                                             [Pos2::new(guide, bar.top()), Pos2::new(guide, bar.bottom())],
                                             Stroke::new(2_f32, Color32::from_rgb(237, 226, 183)),
@@ -1671,7 +1754,7 @@ impl Studio {
                     self.frame_due.get_or_insert_with(Instant::now);
                 }
                 if let Some((left_edge, delta)) = trim {
-                    match doc.trim_selected(left_edge, delta) {
+                    match doc.trim_selected(left_edge, delta, self.link_audio) {
                         Ok(()) => {
                             doc.position = doc.position.min(model::duration(&doc.model));
                             self.changed();
@@ -1829,8 +1912,8 @@ impl Studio {
                 .show(ctx, |ui| {
                     let eligibility=self.document.as_ref().map(|doc|crate::fast_export::plan(&doc.project,&doc.model)).unwrap_or_else(||Err(anyhow::anyhow!("Open a recording first.")));
                     let can_copy=!self.batch_mode&&!self.export_audio&&eligibility.is_ok();
-                    ui.add_enabled(can_copy,egui::Checkbox::new(&mut self.export_fast,"Copy original video when possible"));
-                    if can_copy&&self.export_fast{ui.label("Compatible cuts and joins copy the original video. Other cuts use the render settings below.");}
+                    ui.add_enabled(can_copy,egui::Checkbox::new(&mut self.export_fast,"Smart cut & concat"));
+                    if can_copy&&self.export_fast{ui.label("Copies compatible video and encodes only cut boundaries when needed. Other edits use the render settings below.");}
                     else if !self.batch_mode&&let Err(error)=&eligibility{ui.label(egui::RichText::new(format!("Render required: {error}")).small());}
                     ui.add_space(8.);
                     ui.add_enabled_ui(!self.export_audio,|ui|{egui::Grid::new("export-options")
@@ -2016,6 +2099,14 @@ impl eframe::App for Studio {
         self.shortcuts(ctx);
         self.toolbar(ctx);
         self.archive(ctx);
+        if !self.export_status.is_empty() {
+            egui::TopBottomPanel::bottom("export-status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(&self.export_status);
+                    if ui.small_button("Dismiss").clicked() { self.export_status.clear(); }
+                });
+            });
+        }
         if !self.error.is_empty() {
             egui::TopBottomPanel::top("errors").show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {

@@ -191,7 +191,11 @@ impl Jobs {
                     );
                 }
                 if op=="capture_settings"{crate::ipc::save_capture_advanced(&value["data"]["capture_advanced"])?;}
-                Ok(value["data"].clone())
+                let mut data = value["data"].clone();
+                if op == "export" && request["options"]["audio_only"] == true {
+                    data["method"] = Value::String("audio_only".into());
+                }
+                Ok(data)
             })();
             control.pid.store(0, Ordering::SeqCst);
             let result = if control.cancelled.load(Ordering::SeqCst) {
