@@ -82,8 +82,7 @@ development files. Rust and upstream native dependencies are downloaded at
 build time.
 
 The built-in legacy editor can still be built with `python tools/build-native.py
-editor` for recordings with older Layer-only effects. For a Flatpak build
-without the integrated editor binary, run
+editor` for recordings with older Layer-only effects. From the Flatpak, launch it with
 `flatpak run io.github.miruas.Layer ui --legacy-editor`.
 
 ## First run

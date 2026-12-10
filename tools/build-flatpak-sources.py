@@ -31,6 +31,11 @@ PRIVATE_PATTERNS = [re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY--
                     re.compile(rb'(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})')]
 # Source trees may include upstream test images and certificates. Only explicit
 # model/media outputs are omitted; original upstream archives remain unchanged.
+CONCAT_EMBEDDED_ASSET_DIRS = (
+    Path('src/crates/concat-speech/assets'),
+    Path('src/crates/concat-speech/voices'),
+    Path('src/crates/concat-vision/models'),
+)
 OMIT_SUFFIXES = {'.mp4', '.mkv', '.webm', '.mka', '.wav', '.mp3', '.flac', '.onnx', '.gguf', '.ggml'}
 
 
@@ -192,7 +197,10 @@ def copy_git_checkout(source: Path, destination: Path, *, expected: str | None =
                 raise RuntimeError('Missing external submodule: ' + name)
             submodules.append({'path': name, **copy_git_checkout(child, destination/relative, expected=object_id)})
         elif not any(part in FORBIDDEN_PARTS for part in relative.parts):
-            if relative.suffix.lower() in OMIT_SUFFIXES or (relative.name.startswith('ggml-') and relative.suffix == '.bin'):
+            bundled_asset = patch and any(relative.is_relative_to(directory)
+                                          for directory in CONCAT_EMBEDDED_ASSET_DIRS)
+            if not bundled_asset and (relative.suffix.lower() in OMIT_SUFFIXES or
+                                      (relative.name.startswith('ggml-') and relative.suffix == '.bin')):
                 omitted.append(name)
                 continue
             file = source/relative
@@ -390,8 +398,10 @@ Python source distributions, and optional reviewed sources/build recipes for
 additional native libraries. OpenCV is built without its own multimedia libraries;
 video decoding uses the matching known FFmpeg CLI. NumPy and Pillow are built from the included source distributions against the SDK;
 NumPy uses a generic C baseline without external BLAS/Fortran runtimes, and Pillow
-uses SDK image/font libraries rather than wheel-vendored codec libraries. No recordings, user settings, model weights,
-compiled applications, build logs, Git metadata, or developer caches are included.
+uses SDK image/font libraries rather than wheel-vendored codec libraries. The
+Concat snapshot includes its upstream embedded model and voice assets. The archive
+excludes user recordings, settings, downloaded model weights, compiled applications,
+build logs, Git metadata, and developer caches.
 
 See SOURCE_MANIFEST.json and FILE_SHA256SUMS for the exact contents. The source
 archive describes the matching release binary; a clean build may use the
@@ -474,6 +484,8 @@ def main():
     binary_manifest = json.loads(binary_manifest_path.read_text())
     if binary_manifest.get('version') != version:
         parser.error('Flatpak build version does not match the source version.')
+    if 'concat' not in binary_manifest:
+        parser.error('The matching binary must include the integrated Concat editor.')
     if not args.development and (binary_manifest.get('dirty') or binary_manifest.get('revision') != git('rev-parse', 'HEAD') or subprocess.run(['git', 'diff', '--cached', '--quiet'], cwd=ROOT).returncode):
         parser.error('Public source archives require the clean committed sources used by the matching binary. Rebuild after committing, or use --development for private QA.')
     args.output.mkdir(parents=True, exist_ok=True)
