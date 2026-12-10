@@ -29,6 +29,36 @@ ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN_PARTS = {'.git', '__pycache__', '.venv', 'target', '.config', 'recordings', 'installation-backups'}
 PRIVATE_PATTERNS = [re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----'),
                     re.compile(rb'(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})')]
+# Public registry examples and test keys are accepted only at reviewed paths
+# with an exact file digest. Unknown matches still fail the source audit.
+PUBLIC_VENDOR_FIXTURES = {
+    'layer-recorder/vendor/native-tls/src/imp/openssl.rs': 'd832fb9ebe0cbf470a57b300ae368e285cdfa2934c10c9057ceee7d3fefd8a07',
+    'layer-recorder/vendor/native-tls/src/imp/schannel.rs': 'b59661db1000fa5016e134906cc017d83c6878ac1d3a260886aecc1c9d0042ae',
+    'layer-recorder/vendor/native-tls/src/imp/security_framework.rs': '3d0e6d13f18e2d3742aad44a2a2fcf719eefeaf815e16b6ec542e5301c8d94da',
+    'layer-recorder/vendor/openssl/src/ec.rs': '816ba627279b1b3aa8b8eb6c537c1119a939671ad95efbf83c5bb448372bf52b',
+    'layer-recorder/vendor/openssl/src/pkey.rs': '1f32be54d88ee49ad3db4dea4415f2ca8d508ac4de635dbab83957d5b414f16c',
+    'layer-recorder/vendor/openssl/src/pkey_ctx.rs': 'f5a2f708afdd360135caa7c7984d639003dec6b012534b5c538fc9ca452aaaaa',
+    'layer-recorder/vendor/openssl/src/rsa.rs': '32a1ce25338b49d50ce1b7de1c9f7f8b82ffd246328e5a2b672a469352bcac85',
+    'layer-recorder/vendor/openssl/test/corrupted-rsa.pem': 'cff269f11b8db1222ae94a5bdfb16b5d4795c23cac7250ebe2c892a2428f5890',
+    'layer-recorder/vendor/openssl/test/intermediate-ca.key': 'a5f3d331af87c1305843e235841e494a0669a95d3824a6c766d09371f62c3bab',
+    'layer-recorder/vendor/openssl/test/key.pem': '12d9105a92bf39b615ccb4820c5c1e38c61905483cd30be13f9ab99b98af64ed',
+    'layer-recorder/vendor/openssl/test/root-ca.key': 'b37cf88614980c38e43c4329cdf7162bae48cc8af1fafd54db2fe0d17e458e1d',
+    'layer-recorder/vendor/openssl/test/rsa-encrypted.pem': 'ea41b0f1816056672de6abbab43d0e8089da047c329ceed14aace5a5bde713f1',
+    'layer-recorder/vendor/openssl/test/rsa.pem': 'f866a5506ea9a37ed2f73f62f503e1aff32f7e4145be62b023535f4da1c24416',
+    'layer-recorder/vendor/pem-rfc7468/README.md': 'ee3ffe59eb14ac62f08a75869e20993c4ee6be74a63be83f85665e7274392f3c',
+    'layer-recorder/vendor/pem-rfc7468/src/lib.rs': '2874217b5a9893593d2d7776ce853d28fcbdf5701efc4947c1ed6596b498dcc6',
+    'layer-recorder/vendor/pem-rfc7468/tests/examples/chosen_header.pem': '76da209faa6a64bf9dfac228a1a3ccac63544a94ef9a16a6c295a35c995c4016',
+    'layer-recorder/vendor/pem-rfc7468/tests/examples/pkcs1.pem': '026c0bc90e1d06dc828a90dc4fcfb29d5b4cd0eeb93123047035804092569086',
+    'layer-recorder/vendor/pem-rfc7468/tests/examples/pkcs1_with_preceding_junk.pem': '4502747df2e3816e941989d5d63b6d3dadea50f0d38035992edcc6776e242605',
+    'layer-recorder/vendor/pem-rfc7468/tests/examples/pkcs8.pem': '8e39c38052cd63ab3870831a9f6cab76645426ca21ef77e24e2ead445aa4df16',
+    'layer-recorder/vendor/pem-rfc7468/tests/examples/ssh-id_ed25519.pem': '1d3eb512fd04aef12599c2540b08c95a3319170652a8c07c226c3aa3d431858b',
+    'layer-recorder/vendor/pem-rfc7468/tests/examples/ssh_rsa_pem_password.pem': 'e1e2e46d0100cbfc13205c1c8a667d4139ea74d4e664cff9228175ad0e9ded52',
+    'layer-recorder/vendor/proptest/src/regex-contrib/crates_regex.rs': '7812e91c25a2aad48ba024bcbeb8b922ffc1cfa3113a33615885d72d8a2cae64',
+    'layer-recorder/vendor/schannel/src/crypt_prov.rs': '77284f20aeac4faa3747ef156b1e4ffe0b2e994229e975392a2d624936660dc9',
+    'layer-recorder/vendor/ureq-2.12.1/tests/https-agent.rs': '886100aed5e2603e50b6582d09dff2dce1f5c5cda2beb9481fb716bdf5697686',
+    'layer-recorder/vendor/ureq/src/unversioned/transport/testdata/key.pem': '46c6ddd38a141df7b27950e5d6ce2fc485e91c4fd7618aed2c0796bd1d5de31e',
+}
+
 # Source trees may include upstream test images and certificates. Only explicit
 # model/media outputs are omitted; original upstream archives remain unchanged.
 CONCAT_EMBEDDED_ASSET_DIRS = (
@@ -75,7 +105,8 @@ def privacy(data: bytes, label: str):
     if any(token in data for token in (str(ROOT).encode(), str(Path.home()).encode())):
         raise RuntimeError('Personal build path in source: ' + label)
     if any(pattern.search(data) for pattern in PRIVATE_PATTERNS):
-        raise RuntimeError('Credential material in source: ' + label)
+        if PUBLIC_VENDOR_FIXTURES.get(label) != hashlib.sha256(data).hexdigest():
+            raise RuntimeError('Credential material in source: ' + label)
     if compiled_format(data, label):
         raise RuntimeError('Compiled executable/library in source tree: ' + label)
 
