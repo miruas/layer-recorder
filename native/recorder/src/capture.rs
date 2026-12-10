@@ -23,6 +23,16 @@ pub const SEGMENT_STALL_SECONDS: f64 = 10.;
 fn segment_stalled(elapsed: f64, last_new_segment_at: f64) -> bool {
     elapsed - last_new_segment_at >= SEGMENT_STALL_SECONDS
 }
+
+fn video_segment_stalled(track: &mut Track, elapsed: f64) -> Result<bool> {
+    if !segment_stalled(elapsed, track.last_new_segment_at) {
+        return Ok(false);
+    }
+    // This tick prunes later. Before retiring a track, check for completed segments
+    // that arrived since the last tick, which may itself have been delayed.
+    track.segments(false)?;
+    Ok(segment_stalled(elapsed, track.last_new_segment_at))
+}
 pub struct Recorder {
     pub running: bool,
     pub replay: bool,
@@ -465,7 +475,7 @@ impl Recorder {
         for track in self.tracks.iter_mut().filter(|t| t.meta["type"]=="video" && !t.closed) {
             if track.alive() {
                 let age = time - self.origin - track.offset;
-                let stalled = segment_stalled(time - self.origin, track.last_new_segment_at);
+                let stalled = video_segment_stalled(track, time - self.origin)?;
                 if !stalled && age > 3. { self.video_retries.remove(&track.key); }
                 else if stalled && age > SEGMENT_STALL_SECONDS {
                     let count=self.video_retries.get(&track.key).map(|v|v.0).unwrap_or(0)+1;
@@ -1106,6 +1116,36 @@ mod tests {
         t.stop().unwrap();
         fs::remove_dir_all(ram).unwrap();
     }
+    #[test]
+    fn watchdog_reads_unseen_completed_segments_before_declaring_a_stall() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = now() - SEGMENT_STALL_SECONDS - 2.;
+        let mut track = Track::spawn(
+            dir.path(),
+            origin,
+            "display:QA".into(),
+            json!({"type":"video","name":"QA"}),
+            &["sleep".into(), "60".into()],
+            String::new(),
+        )
+        .unwrap();
+        let elapsed = now() - origin;
+        track.last_new_segment_at = 0.;
+        assert!(video_segment_stalled(&mut track, elapsed).unwrap());
+
+        // A delayed tick sees stale in-memory state even though the encoder finished
+        // another segment. Exercise the watchdog without calling prune or segments first.
+        fs::write(track.path.join("00000000.mkv"), b"segment").unwrap();
+        fs::write(track.path.join("segments.csv"), "00000000.mkv,10,12\n").unwrap();
+        assert!(track.rows.is_empty());
+        assert!(!video_segment_stalled(&mut track, elapsed).unwrap());
+        assert_eq!(track.rows.len(), 1);
+
+        // The same completed row must not hide a later genuine stall.
+        track.last_new_segment_at = 0.;
+        assert!(video_segment_stalled(&mut track, elapsed).unwrap());
+    }
+
     #[test]
     fn watchdog_ignores_pruning_but_fires_on_a_real_stall() {
         let ram = buffer_storage::create().unwrap();
