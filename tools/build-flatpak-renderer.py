@@ -80,8 +80,9 @@ def main():
  if deps_changed:
   for name in ('ffmpeg','ffprobe','ffmpeg_g','ffprobe_g'):(build/name).unlink(missing_ok=True)
  run('make','-j'+jobs,'ffmpeg','ffprobe',cwd=build)
+ bin_dir=Path('/app/bin');bin_dir.mkdir(parents=True,exist_ok=True)
  for name in ('ffmpeg','ffprobe'):
-  destination=Path('/app/bin')/name;shutil.copy2(build/name,destination)
+  destination=bin_dir/name;shutil.copy2(build/name,destination)
   run('strip','--strip-unneeded',destination)
  # Fail the build before packaging if editor-critical capabilities are missing.
  for argument,required in [('-filters',{'ass','drawtext','vidstabdetect','vidstabtransform','loudnorm','overlay','geq','xfade','astats','ametadata'}),('-encoders',{'png','libx264','libx265','libaom-av1','h264_nvenc','hevc_nvenc','h264_vaapi','hevc_vaapi','av1_vaapi'}),('-decoders',{'png','mjpeg','webp'})]:
