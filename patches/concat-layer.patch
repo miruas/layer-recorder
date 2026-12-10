@@ -1,0 +1,557 @@
+diff --git a/src/crates/concat-host/src/dirs.rs b/src/crates/concat-host/src/dirs.rs
+index 17ab10f..cbf26ee 100644
+--- a/src/crates/concat-host/src/dirs.rs
++++ b/src/crates/concat-host/src/dirs.rs
+@@ -83,12 +83,17 @@ impl AppDirs {
+                 Some(path) => path,
+                 None => home()?.join(".local").join("share"),
+             };
+-            let dirs = AppDirs {
+-                config: config_base.join(IDENTIFIER),
+-                data: data_base.join(IDENTIFIER),
++            let name = if std::env::var_os("LAYER_STUDIO_SOCKET").is_some() {
++                "io.github.miruas.Layer.editor"
++            } else {
++                IDENTIFIER
+             };
+-            adopt(&dirs.config);
+-            adopt(&dirs.data);
++            let dirs = AppDirs { config: config_base.join(name), data: data_base.join(name) };
++            if name == IDENTIFIER {
++                adopt(&dirs.config);
++                adopt(&dirs.data);
++                move_data(&dirs.config, &dirs.data);
++            }
+             Ok(dirs)
+         }
+     }
+diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
+new file mode 100644
+index 0000000..03893a4
+--- /dev/null
++++ b/src/crates/concat/src/layer.rs
+@@ -0,0 +1,285 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++
++//! The Layer archive and capture controls hosted by the editor's own window.
++
++use std::cell::RefCell;
++use std::fs::{self, File, OpenOptions};
++use std::io::{BufRead, BufReader, Write};
++use std::os::fd::AsRawFd;
++use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
++use std::os::unix::net::{UnixListener, UnixStream};
++use std::path::{Path, PathBuf};
++use std::process::Command;
++use std::time::Duration;
++
++use serde::Deserialize;
++use slint::{ComponentHandle, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor};
++
++use crate::host::Shell;
++use crate::ui::{App, LayerRecording};
++
++thread_local! {
++    static PENDING_OPEN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
++}
++
++pub fn enabled() -> bool {
++    std::env::var_os("LAYER_STUDIO_SOCKET").is_some()
++}
++
++pub enum Instance {
++    Standalone,
++    Existing,
++    Primary { listener: UnixListener, _lock: File },
++}
++
++pub fn instance(recording: Option<&Path>) -> Result<Instance, slint::PlatformError> {
++    let Some(socket) = std::env::var_os("LAYER_STUDIO_SOCKET").map(PathBuf::from) else {
++        return Ok(Instance::Standalone);
++    };
++    claim(&socket, recording).map_err(|error| slint::PlatformError::Other(error.to_string()))
++}
++
++fn claim(socket: &Path, recording: Option<&Path>) -> std::io::Result<Instance> {
++    if let Some(parent) = socket.parent() {
++        fs::create_dir_all(parent)?;
++    }
++    let lock = OpenOptions::new()
++        .read(true)
++        .write(true)
++        .create(true)
++        .truncate(false)
++        .mode(0o600)
++        .custom_flags(libc::O_NOFOLLOW)
++        .open(socket.with_extension("lock"))?;
++    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
++        let error = std::io::Error::last_os_error();
++        if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
++            return Err(error);
++        }
++        // The first process may hold the lock while binding the socket.
++        let mut stream = UnixStream::connect(socket).or_else(|_| {
++            std::thread::sleep(Duration::from_millis(80));
++            UnixStream::connect(socket)
++        })?;
++        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
++        serde_json::to_writer(&mut stream, &recording)?;
++        stream.write_all(b"\n")?;
++        return Ok(Instance::Existing);
++    }
++    match fs::remove_file(socket) {
++        Ok(()) => {}
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
++        Err(error) => return Err(error),
++    }
++    let listener = UnixListener::bind(socket)?;
++    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
++    Ok(Instance::Primary {
++        listener,
++        _lock: lock,
++    })
++}
++
++pub fn connect(app: &App, instance: &Instance, recording: Option<PathBuf>) {
++    let Instance::Primary { listener, .. } = instance else {
++        return;
++    };
++    app.set_layer_mode(true);
++    app.on_layer_refresh(refresh);
++    app.on_layer_open(|path| open(PathBuf::from(path.as_str())));
++    app.on_layer_pick(|| {
++        crate::host::pick_files_then(
++            "Open Layer recording".to_owned(),
++            Some(("Layer recording".to_owned(), &["katman"])),
++            |_, _, _, files| {
++                if let Some(path) = files.into_iter().next() {
++                    open(path);
++                }
++            },
++        );
++    });
++    app.on_layer_pick_folder(|| {
++        crate::host::after_dialog(
++            || crate::platform::pick_folder("Recording library", ""),
++            |_, _, _, path| dispatch("library", Some(path), publish_library),
++        );
++    });
++    app.on_layer_capture(|operation| {
++        let action = match operation.as_str() {
++            "record" => "record",
++            "replay" => "replay",
++            "save-1" => "save-1",
++            "save-5" => "save-5",
++            "capture-settings" => "capture-settings",
++            _ => return,
++        };
++        dispatch(action, None, |app, message: String| {
++            if !message.is_empty() {
++                Shell::with(|shell, app| {
++                    shell.studio.borrow_mut().notify(&message, false);
++                    shell.studio.borrow().publish(&app, &shell.models);
++                });
++            }
++            app.set_layer_status(message.into());
++            if app.get_on_start() {
++                refresh();
++            }
++        });
++    });
++    app.on_layer_archive(|| {
++        Shell::with(|shell, app| {
++            let closed = shell.studio.borrow_mut().close_project().is_ok();
++            shell.studio.borrow().publish(&app, &shell.models);
++            if closed {
++                refresh();
++            }
++        });
++    });
++    if let Ok(listener) = listener.try_clone() {
++        let _ = std::thread::spawn(move || {
++            use std::io::Read;
++            for stream in listener.incoming().flatten() {
++                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
++                let mut line = String::new();
++                if BufReader::new(stream.take(64 * 1024))
++                    .read_line(&mut line)
++                    .is_ok()
++                    && let Ok(path) = serde_json::from_str::<Option<PathBuf>>(&line)
++                {
++                    let _ = slint::invoke_from_event_loop(move || {
++                        Shell::with(|_, app| {
++                            app.window().with_winit_window(|window| {
++                                window.set_minimized(false);
++                                window.focus_window();
++                            });
++                        });
++                        if let Some(path) = path {
++                            open(path);
++                        }
++                    });
++                }
++            }
++        });
++    }
++    if let Some(recording) = recording {
++        open(recording);
++    } else {
++        refresh();
++    }
++}
++
++#[derive(Deserialize)]
++struct Library {
++    folder: String,
++    rows: Vec<Row>,
++}
++
++#[derive(Deserialize)]
++struct Row {
++    path: String,
++    name: String,
++    details: String,
++    created: String,
++}
++
++fn refresh() {
++    dispatch("recordings", None, publish_library);
++}
++
++fn publish_library(app: App, library: Library) {
++    app.set_layer_folder(library.folder.into());
++    let rows = library
++        .rows
++        .into_iter()
++        .map(|row| LayerRecording {
++            path: row.path.into(),
++            name: row.name.into(),
++            details: row.details.into(),
++            created: row.created.replace('T', " ").into(),
++        })
++        .collect::<Vec<_>>();
++    app.set_layer_recordings(ModelRc::new(VecModel::from(rows)));
++}
++
++fn open(path: PathBuf) {
++    Shell::with(|_, app| {
++        if app.get_layer_busy() {
++            PENDING_OPEN.with(|slot| slot.replace(Some(path)));
++        } else {
++            perform_open(path);
++        }
++    });
++}
++
++fn perform_open(path: PathBuf) {
++    dispatch("prepare", Some(path), |app, path: String| {
++        Shell::with(|shell, _| {
++            let result = shell.studio.borrow_mut().open_project_at(&path);
++            if let Err(error) = result {
++                app.set_layer_status(SharedString::from(error.as_str()));
++                shell.studio.borrow_mut().notify(&error, true);
++            }
++            shell.studio.borrow_mut().refresh_art();
++            shell.studio.borrow().publish(&app, &shell.models);
++        });
++    });
++}
++
++fn dispatch<T: serde::de::DeserializeOwned + Send + 'static>(
++    operation: &'static str,
++    argument: Option<PathBuf>,
++    done: impl FnOnce(App, T) + Send + 'static,
++) {
++    Shell::with(|_, app| {
++        if app.get_layer_busy() {
++            return;
++        }
++        app.set_layer_busy(true);
++        if operation != "recordings" {
++            app.set_layer_status("".into());
++        }
++        std::thread::spawn(move || {
++            let result = call::<T>(operation, argument).map_err(|error| error.to_string());
++            let _ = slint::invoke_from_event_loop(move || {
++                Shell::with(|shell, app| {
++                    app.set_layer_busy(false);
++                    match result {
++                        Ok(value) => done(app.clone_strong(), value),
++                        Err(error) => {
++                            app.set_layer_status(error.as_str().into());
++                            shell.studio.borrow_mut().notify(&error, true);
++                            shell.studio.borrow().publish(&app, &shell.models);
++                        }
++                    }
++                    if !app.get_layer_busy()
++                        && let Some(path) = PENDING_OPEN.with(|slot| slot.take())
++                    {
++                        perform_open(path);
++                    }
++                });
++            });
++        });
++    });
++}
++
++fn call<T: serde::de::DeserializeOwned>(
++    operation: &str,
++    argument: Option<PathBuf>,
++) -> Result<T, Box<dyn std::error::Error>> {
++    let root = std::env::var_os("LAYER_STUDIO_ROOT").ok_or("Layer root is missing")?;
++    let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
++    let mut command = Command::new(python);
++    command
++        .current_dir(root)
++        .args(["-m", "katman.studio_service", operation]);
++    if let Some(path) = argument {
++        command.arg(path);
++    }
++    let output = command.output()?;
++    if !output.status.success() {
++        return Err(String::from_utf8_lossy(&output.stderr)
++            .trim()
++            .to_owned()
++            .into());
++    }
++    Ok(serde_json::from_slice(&output.stdout)?)
++}
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+index c2ffdef..88aa945 100644
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -42,6 +42,7 @@ mod grading;
+ mod host;
+ mod i18n;
+ mod keymap;
++mod layer;
+ mod meters;
+ mod motion_tiles;
+ mod platform;
+@@ -317,6 +318,11 @@ fn watch_window_thread() -> slint::Timer {
+ }
+ 
+ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint::PlatformError> {
++    let layer_instance = layer::instance(project.as_deref())?;
++    if matches!(layer_instance, layer::Instance::Existing) {
++        return Ok(());
++    }
++    let (layer_project, project) = if layer::enabled() { (project, None) } else { (None, project) };
+     // The interface scale: a percent of the display's own, applied once
+     // the window is up and kept through moves between monitors; see
+     // `platform::apply_ui_scale`. https://github.com/jub0t/Concat/issues/320
+@@ -2999,6 +3005,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+         }
+     });
+ 
++    layer::connect(&app, &layer_instance, layer_project);
++
+     if let Some(path) = project {
+         // Use the same loader as Open project, after all callbacks and models
+         // are installed. Make the path absolute so recents never depend on the
+diff --git a/src/crates/concat/src/platform.rs b/src/crates/concat/src/platform.rs
+index c8c547e..647772b 100644
+--- a/src/crates/concat/src/platform.rs
++++ b/src/crates/concat/src/platform.rs
+@@ -554,7 +554,7 @@ pub fn select_backend(
+     // or a task switcher files the running window under the launcher it
+     // came from - its icon, its pin - rather than as an unknown app. Slint
+     // ignores it off Linux and the BSDs.
+-    let _ = slint::set_xdg_app_id("concat");
++    let _ = slint::set_xdg_app_id(if crate::layer::enabled() { "io.github.miruas.Layer" } else { "concat" });
+     Ok(gpu)
+ }
+ 
+diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
+index 0276ce8..a835286 100644
+--- a/src/crates/concat/ui/app.slint
++++ b/src/crates/concat/ui/app.slint
+@@ -65,6 +65,7 @@ import {
+     StartData,
+     StartScreen,
+ } from "start.slint";
++import { LayerArchive, LayerRecording } from "layer-archive.slint";
+ import { TitleBar } from "title-bar.slint";
+ import {
+     AppliedEntryData,
+@@ -104,6 +105,8 @@ import {
+     TrackSize,
+ } from "timeline/model.slint";
+ 
++export { LayerRecording }
++
+ // Re-exported so main.rs can reach the globals and the struct.
+ import {
+     KeyEditor,
+@@ -193,7 +196,18 @@ export {
+     NewVoiceData,
+ }
+ export component App inherits Window {
+-    title: "Concat";
++    title: root.layer-mode ? "Layer" : "Concat";
++    in property <bool> layer-mode;
++    in property <[LayerRecording]> layer-recordings;
++    in property <string> layer-folder;
++    in property <string> layer-status;
++    in property <bool> layer-busy;
++    callback layer-open(string);
++    callback layer-pick();
++    callback layer-pick-folder();
++    callback layer-refresh();
++    callback layer-archive();
++    callback layer-capture(string);
+     // The taskbar's and Alt-Tab's picture on Windows, and the window
+     // list's on X11. A Mac takes its Dock icon from the bundle and ignores
+     // this; the .exe's own, for Explorer, is embedded by build.rs.
+@@ -716,6 +730,8 @@ export component App inherits Window {
+                 minimal: root.on-start;
+                 deep: root.on-start;
+                 project-name: root.project-name;
++                layer-editor: root.layer-mode && !root.on-start;
++                layer-archive => { root.layer-archive(); }
+                 status: root.project-status;
+ 
+                 // Gate on the popup: click-outside / Escape close it without
+@@ -749,7 +765,19 @@ export component App inherits Window {
+                 export-clicked => { root.export-clicked(); }
+             }
+ 
+-            if root.on-start: StartScreen {
++            if root.on-start && root.layer-mode: LayerArchive {
++                vertical-stretch: 1;
++                recordings: root.layer-recordings;
++                folder: root.layer-folder;
++                busy: root.layer-busy;
++                status: root.layer-status;
++                open-recording(path) => { root.layer-open(path); }
++                pick-recording => { root.layer-pick(); }
++                pick-folder => { root.layer-pick-folder(); }
++                refresh => { root.layer-refresh(); }
++                capture(action) => { root.layer-capture(action); }
++            }
++            if root.on-start && !root.layer-mode: StartScreen {
+                 vertical-stretch: 1;
+ 
+                 recents: root.recents;
+diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
+new file mode 100644
+index 0000000..ce54d39
+--- /dev/null
++++ b/src/crates/concat/ui/layer-archive.slint
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++
++import { Button, ScrollView } from "std-widgets.slint";
++import { Theme } from "theme/theme.slint";
++
++export struct LayerRecording {
++    path: string,
++    name: string,
++    created: string,
++    details: string,
++}
++
++export component LayerArchive inherits Rectangle {
++    in property <[LayerRecording]> recordings;
++    in property <string> folder;
++    in property <string> status;
++    in property <bool> busy;
++    callback open-recording(string);
++    callback pick-recording();
++    callback pick-folder();
++    callback refresh();
++    callback capture(string);
++
++    background: Theme.page;
++    VerticalLayout {
++        padding: 24px;
++        spacing: 12px;
++        Text {
++            text: "Layer recordings";
++            color: Theme.fg;
++            font-size: 24px;
++            font-weight: 700;
++        }
++        HorizontalLayout {
++            spacing: 8px;
++            Button { text: "Record / Stop"; enabled: !root.busy; clicked => { root.capture("record"); } }
++            Button { text: "Toggle replay"; enabled: !root.busy; clicked => { root.capture("replay"); } }
++            Button { text: "Save short replay"; enabled: !root.busy; clicked => { root.capture("save-1"); } }
++            Button { text: "Save long replay"; enabled: !root.busy; clicked => { root.capture("save-5"); } }
++            Button { text: "Capture settings"; enabled: !root.busy; clicked => { root.capture("capture-settings"); } }
++            Rectangle { horizontal-stretch: 1; }
++        }
++        HorizontalLayout {
++            spacing: 8px;
++            Button { text: "Open recording…"; enabled: !root.busy; clicked => { root.pick-recording(); } }
++            Button { text: "Library folder…"; enabled: !root.busy; clicked => { root.pick-folder(); } }
++            Button { text: "Refresh"; enabled: !root.busy; clicked => { root.refresh(); } }
++            Text {
++                text: root.folder;
++                color: Theme.fg-muted;
++                overflow: elide;
++                vertical-alignment: center;
++                horizontal-stretch: 1;
++            }
++        }
++        if root.busy || root.status != "": Text {
++            text: root.busy ? "Working…" : root.status;
++            wrap: word-wrap;
++            color: Theme.fg;
++        }
++        if root.recordings.length == 0 && !root.busy: Text {
++            text: "No recordings in this folder.";
++            color: Theme.fg-muted;
++        }
++        ScrollView {
++            vertical-stretch: 1;
++            VerticalLayout {
++                spacing: 6px;
++                for recording in root.recordings: HorizontalLayout {
++                    spacing: 12px;
++                    Button {
++                        text: recording.name;
++                        min-width: 160px;
++                        enabled: !root.busy;
++                        clicked => { root.open-recording(recording.path); }
++                    }
++                    Text {
++                        text: recording.created;
++                        vertical-alignment: center;
++                        color: Theme.fg-muted;
++                    }
++                    Text {
++                        text: recording.details;
++                        vertical-alignment: center;
++                        color: Theme.fg-muted;
++                    }
++                    Rectangle { horizontal-stretch: 1; }
++                }
++            }
++        }
++    }
++}
+diff --git a/src/crates/concat/ui/title-bar.slint b/src/crates/concat/ui/title-bar.slint
+index 8fd3bcd..4c20357 100644
+--- a/src/crates/concat/ui/title-bar.slint
++++ b/src/crates/concat/ui/title-bar.slint
+@@ -108,6 +108,8 @@ component HeaderIconButton inherits Rectangle {
+ }
+ 
+ export component TitleBar inherits Rectangle {
++    in property <bool> layer-editor;
++    callback layer-archive();
+     in property <string> project-name: I18n.t("common.untitledProject");
+     /// "saved", "saving…" — the little truth beside the name. Empty hides it.
+     in property <string> status: I18n.t("common.saved");
+@@ -217,6 +219,10 @@ export component TitleBar inherits Rectangle {
+         // Each label reports its own position rather than a fixed one: they
+         // are sized from their text, so where "View" starts depends on how
+         // long "File" and "Edit" are.
++        if root.layer-editor && !root.covered: MenuLabel {
++            label: "Recordings";
++            clicked => { root.layer-archive(); }
++        }
+         if !root.minimal && !root.covered: file := MenuLabel {
+             label: I18n.t("titleBar.file");
+             current: root.menu == 0;

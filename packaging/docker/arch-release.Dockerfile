@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 FROM archlinux:base-devel
-RUN pacman -Syu --noconfirm --needed git meson ninja cmake pkgconf rust python \
+RUN pacman -Syu --noconfirm --needed git meson ninja cmake pkgconf rust clang alsa-lib vulkan-icd-loader python \
     python-pillow xvfb xorg-xauth python-numpy python-opencv ffmpeg vulkan-headers \
     wayland wayland-protocols libdrm libglvnd libpulse libx11 libxcomposite \
     libxfixes libxext libxi libxcursor libxrandr libxrender libxdamage libxkbcommon \

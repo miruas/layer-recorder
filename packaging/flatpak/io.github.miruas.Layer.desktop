@@ -2,7 +2,7 @@
 Type=Application
 Name=Layer
 Comment=Independent-source recording and video editing
-Exec=layer ui %f
+Exec=layer ui --legacy-editor %f
 Icon=io.github.miruas.Layer
 Terminal=false
 Categories=AudioVideo;Recorder;Video;

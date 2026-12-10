@@ -16,6 +16,7 @@ export CARGO_HOME=/build/cargo
 python3 tools/build-native.py gpu-screen-recorder --reuse
 python3 tools/build-native.py recorder
 python3 tools/build-native.py editor
+LAYER_EDITOR_REMAP=1 python3 tools/build-native.py layer-editor
 python3 tools/build-native.py gsr-ui --reuse --prefix /usr/lib/layer-recorder/overlay --destdir /build/overlay
 python3 tools/build-native.py whisper --reuse
 xvfb-run -a python3 tools/smoke-ui.py

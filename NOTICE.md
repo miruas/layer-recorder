@@ -16,7 +16,10 @@ The bundled GPU Screen Recorder source is in `upstream/gpu-screen-recorder`; its
 The Rust core and editor statically link the dependency versions recorded in `native/recorder/Cargo.lock` and `native/editor/Cargo.lock`. Binary packages include their original license texts under `licenses/layer-recorder/rust`; corresponding-source archives include vendored crate sources. Earlier wf-recorder helper integration was removed in 0.7.
 
 [Concat v0.2.14](https://github.com/jub0t/Concat/tree/ef21b1520bb72fd49f6db26191f80784f0ab491f)
-is a separate AGPL-3.0-or-later desktop application. Layer exchanges a project
-file with Concat and launches the upstream executable. The optional installer
-downloads the corresponding upstream AppImage. Layer’s source and release
-packages do not include Concat binaries.
+is AGPL-3.0-or-later. The Layer editor build applies
+[the Layer integration patch](patches/concat-layer.patch) and compiles Concat’s
+editor and the Layer archive into one executable under that license. The
+capture daemon, Python project bridge and legacy editor retain their own
+licenses. Concat’s source tree records the licenses and notices for its
+dependencies in
+[THIRD_PARTY_NOTICES.md](https://github.com/jub0t/Concat/blob/ef21b1520bb72fd49f6db26191f80784f0ab491f/THIRD_PARTY_NOTICES.md).

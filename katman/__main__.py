@@ -57,7 +57,7 @@ def main():
         os.execvp(program,[program,*arguments])
     parser = argparse.ArgumentParser(prog="layer",description="Layer multi-source recorder and editor")
     parser.add_argument("command", nargs="?", default="ui",
-                        choices=["ui", "install-concat", "download-model", "overlay", "autostart", "status", "record", "replay", "save-1", "save-5", "shutdown", "export", "bridge", "app-name", "doctor", "config", "gsr", "gsr-native", "gsr-ipc"])
+                        choices=["ui", "download-model", "overlay", "autostart", "status", "record", "replay", "save-1", "save-5", "shutdown", "export", "bridge", "app-name", "doctor", "config", "gsr", "gsr-native", "gsr-ipc"])
     parser.add_argument("path", nargs="?")
     parser.add_argument("--legacy-editor", action="store_true",
                         help="Open the former Layer editor for a project with Layer-specific edits.")
@@ -106,13 +106,9 @@ def main():
         os.execve(str(binary), [str(binary), 'launch-daemon'], env)
     if args.command == "ui":
         from .ui import main as ui_main
-        ui_main(args.path, legacy=args.legacy_editor)
-        return
-    if args.command == "install-concat":
-        from .concat_bridge import install_editor
         try:
-            print(f"Concat installed at {install_editor()}")
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            ui_main(args.path, legacy=args.legacy_editor)
+        except (OSError, RuntimeError) as error:
             parser.error(str(error))
         return
     if args.command == "gsr":

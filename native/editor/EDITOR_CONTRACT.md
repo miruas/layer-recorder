@@ -1,6 +1,6 @@
 # Native editor boundary
 
-Layer’s Rust window hosts the recording archive (eframe 0.33.3, glow, X11 + Wayland). Normal archive selection opens a compatible recording in the separate Concat editor through the Python project bridge. The timeline described below is the explicit legacy editor. All UI and documentation are English. Fixed neutral native palette, Noto Sans if available, no personal system-theme integration in public code. Preserve version-1 projects and all studio JSON fields/advanced edit decisions. Existing Python FFmpeg render/analysis functions stay headless and are loaded only for jobs; Python/Qt must not be loaded to open the Rust window.
+This crate implements the explicit legacy editor (eframe 0.33.3, glow, X11 + Wayland). The default Layer window uses Concat’s editor and the Layer archive integration in patches/concat-layer.patch. All UI and documentation are English. Fixed neutral native palette, Noto Sans if available, no personal system-theme integration in public code. Preserve version-1 projects and all studio JSON fields/advanced edit decisions. Existing Python FFmpeg render/analysis functions stay headless and are loaded only for jobs; Python/Qt must not be loaded to open the Rust window.
 
 ## Document API (model.rs)
 

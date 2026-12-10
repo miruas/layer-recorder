@@ -63,7 +63,7 @@ def main():
     launcher='#!/bin/sh\n# Layer launcher\nexport LAYER_PYTHON='+shlex.quote(interpreter)+'\nexec '+shlex.quote(launch)+' "$@"\n'
     write(files[0],launcher,True);write(files[1],launcher,True)
     desktop_exec='"'+launch.replace('\\','\\\\').replace('"','\\"').replace('%','%%')+'"'
-    write(files[2],f'[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent-source recording and editing\nExec={desktop_exec} ui %f\nIcon={ROOT}/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=layer-recorder\n')
+    write(files[2],f'[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent-source recording and editing\nExec={desktop_exec} ui %f\nIcon={ROOT}/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
     write(files[3],'<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="application/x-katman-project"><comment>Layer recording project</comment><glob pattern="*.katman"/></mime-type></mime-info>\n')
     write(unit,f'''[Unit]
 Description=Layer multi-source recording service

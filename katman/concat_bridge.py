@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Open a Layer recording in the separate upstream Concat desktop editor."""
+"""Translate a recording into the document format of Layer’s integrated editor."""
 
 import hashlib
 import json
 import math
 import os
-import shutil
 import subprocess
 import tempfile
 from fractions import Fraction
@@ -217,89 +216,3 @@ def prepare(path):
             if not (target / "project.concat").is_file():
                 raise
     return target
-
-
-def editor_command():
-    override = os.environ.get("LAYER_CONCAT")
-    installed = data_folder() / "concat-editor" / CONCAT_VERSION / "AppRun"
-    if override:
-        editor = os.path.expanduser(override)
-    elif installed.is_file():
-        editor = str(installed)
-    else:
-        editor = "concat"
-    if Path("/.flatpak-info").is_file():
-        return ["flatpak-spawn", "--host", editor]
-    if not shutil.which(editor):
-        raise ValueError("Concat is missing. Run layer install-concat or set LAYER_CONCAT to its executable.")
-    return [editor]
-
-
-def open_editor(path):
-    command = editor_command()
-    project = prepare(path)
-    # Reap immediate launch errors and let the editor survive Layer's window.
-    with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen([*command, "--project", str(project)],
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=errors, start_new_session=True)
-        try:
-            status = process.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-            return
-        if status:
-            errors.seek(0)
-            message = errors.read(4096).decode("utf-8", errors="replace").strip()
-            raise ValueError(message or f"Concat exited with status {status}.")
-
-
-def install_editor():
-    """Install the pinned upstream AppImage in Layer's user data directory."""
-    import platform
-    import urllib.request
-
-    checksums = {
-        "x86_64": "962a36402351b4d8c2d87f280094ec28628c184ccf36810fefb08138f34e26e8",
-        "aarch64": "5dd66e5442e65921a1f9c2de71d6ea1bf09696d4052ec17e01f25d28b5cf3b7e",
-    }
-    machine = platform.machine()
-    if machine not in checksums:
-        raise ValueError(f"No pinned Concat package for {machine}. Set LAYER_CONCAT to an installed build.")
-    folder = data_folder() / "concat-editor"
-    target = folder / CONCAT_VERSION
-    if (target / "AppRun").is_file():
-        return target
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    asset = f"Concat-{CONCAT_VERSION}-{machine}.AppImage"
-    url = f"https://github.com/jub0t/Concat/releases/download/v{CONCAT_VERSION}/{asset}"
-    with tempfile.TemporaryDirectory(prefix=".install-", dir=folder) as temporary:
-        temporary = Path(temporary)
-        package = temporary / asset
-        digest = hashlib.sha256()
-        with urllib.request.urlopen(url, timeout=30) as response, package.open("xb") as output:
-            for block in iter(lambda: response.read(1024 * 1024), b""):
-                digest.update(block)
-                output.write(block)
-        if digest.hexdigest() != checksums[machine]:
-            raise ValueError("The Concat package checksum did not match.")
-        package.chmod(0o700)
-        subprocess.run([package, "--appimage-extract"], cwd=temporary, stdout=subprocess.DEVNULL,
-                       check=True, timeout=60)
-        unpacked = temporary / "squashfs-root"
-        if not (unpacked / "AppRun").is_file():
-            raise ValueError("The Concat package does not contain its launch executable.")
-        try:
-            unpacked.rename(target)
-        except OSError:
-            if not (target / "AppRun").is_file():
-                raise
-    return target
-
-
-if __name__ == "__main__":
-    import sys
-
-    try:
-        open_editor(sys.argv[1])
-    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
-        sys.exit(str(error))

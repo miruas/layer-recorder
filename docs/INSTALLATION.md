@@ -61,7 +61,7 @@ python3 -m venv .venv
 python -m pip install -e . meson ninja
 python tools/build-native.py gpu-screen-recorder
 python tools/build-native.py recorder
-python tools/build-native.py editor
+python tools/build-native.py layer-editor
 python install.py --profile auto --enable
 ```
 
@@ -71,18 +71,20 @@ If using distribution Python packages instead, skip the virtual environment/pip 
 
 The installer creates `~/.local/bin/layer`, a compatible `katman` launcher, desktop/MIME entries and `katman.service`. It does not start recording unless you request service startup and enable replay. It does not overwrite an unrelated installation's launchers or rewrite your Hyprland settings.
 
-## Concat editor
+## Integrated editor
 
-Run `layer install-concat` to install the pinned [Concat v0.2.14](https://github.com/jub0t/Concat/releases/tag/v0.2.14)
-Linux build. Layer verifies the upstream SHA-256 and extracts it in the user's
-data directory, so it needs neither FUSE nor a system-wide installation. If
-you already have Concat on PATH, Layer can use it. Set `LAYER_CONCAT` to an
-executable path to select a specific build that supports edition 1
-`project.concat` files and `--project`.
+`python tools/build-native.py layer-editor` builds Layer’s single-window editor
+from a pinned [Concat v0.2.14 source revision](https://github.com/jub0t/Concat/tree/ef21b1520bb72fd49f6db26191f80784f0ab491f)
+and applies the Layer archive and capture integration. The launcher uses
+`bin/layer-editor`. The build uses Rust 1.95 or newer, FFmpeg development
+libraries (7+), Clang, CMake, a C++ compiler, ALSA, Fontconfig and FreeType
+development files. Rust and upstream native dependencies are downloaded at
+build time.
 
-On Flatpak, use `flatpak run io.github.miruas.Layer install-concat` to stage the
-same package in Layer's user data. Layer uses its existing host helper
-permission to launch the editor on the host.
+The built-in legacy editor can still be built with `python tools/build-native.py
+editor` for recordings with older Layer-only effects. For a Flatpak build
+without the integrated editor binary, run
+`flatpak run io.github.miruas.Layer ui --legacy-editor`.
 
 ## First run
 

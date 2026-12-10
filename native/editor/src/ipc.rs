@@ -97,8 +97,8 @@ pub fn gsr_action(root:&Path,action:&str)->Result<Value>{
 }
 pub fn open_gsr(root:&Path)->Result<()>{gsr_action(root,"show-recording-settings").map(|_|())}
 pub struct Instance{_lock:fs::File,pub incoming:mpsc::Receiver<Option<PathBuf>>}
-pub fn instance(open:Option<PathBuf>,legacy_editor:bool)->Result<Option<Instance>>{
- let dir=runtime();fs::create_dir_all(&dir)?;fs::set_permissions(&dir,fs::Permissions::from_mode(0o700))?;let name=if legacy_editor{"studio-legacy"}else{"studio"};let socket=dir.join(format!("{name}.sock"));let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(dir.join(format!("{name}.lock")))?;
+pub fn instance(open:Option<PathBuf>)->Result<Option<Instance>>{
+ let dir=runtime();fs::create_dir_all(&dir)?;fs::set_permissions(&dir,fs::Permissions::from_mode(0o700))?;let socket=dir.join("studio.sock");let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(dir.join("studio.lock"))?;
  if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{let mut s=UnixStream::connect(&socket).context("Existing Layer window is starting; try again shortly")?;serde_json::to_writer(&mut s,&json!({"open":open}))?;s.write_all(b"\n")?;return Ok(None);}
  if socket.exists(){fs::remove_file(&socket)?;}let listener=UnixListener::bind(&socket)?;fs::set_permissions(&socket,fs::Permissions::from_mode(0o600))?;let(tx,rx)=mpsc::channel();thread::spawn(move||{for s in listener.incoming(){let Ok(s)=s else{break;};let _=s.set_read_timeout(Some(Duration::from_secs(2)));let mut line=String::new();if BufReader::new(s).read_line(&mut line).is_ok(){if let Ok(v)=serde_json::from_str::<Value>(&line){let _=tx.send(v["open"].as_str().map(PathBuf::from));}}}});Ok(Some(Instance{_lock:lock,incoming:rx}))
 }

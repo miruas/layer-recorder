@@ -1,4 +1,11 @@
 {
+  "concat": {
+    "url": "https://github.com/jub0t/Concat.git",
+    "revision": "ef21b1520bb72fd49f6db26191f80784f0ab491f",
+    "tag": "v0.2.14",
+    "patch": "patches/concat-layer.patch",
+    "license": "AGPL-3.0-or-later"
+  },
   "gsr-ui": {
     "url": "https://repo.dec05eba.com/gpu-screen-recorder-ui",
     "revision": "e3560df24b54c61cefe3f6dd34a3238350e31195",
