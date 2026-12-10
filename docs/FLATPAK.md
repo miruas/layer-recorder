@@ -187,10 +187,12 @@ python3 tools/build-flatpak-sources.py \
 ```
 
 The command verifies the binary's clean-commit manifest, preserves exact helper
-snapshots and patches, vendors both locked Rust crates, and includes original
+snapshots and patches, vendors the locked Rust workspaces, and includes original
 verified dependency archives plus Python source distributions. The output has a
 source manifest, per-file hashes, rebuilding instructions and a separate checksum.
-It contains no recordings, user settings, speech weights or compiled application.
+Concat’s pinned model and voice assets are included because its build embeds them.
+User recordings, settings, downloaded model weights and compiled applications
+are excluded.
 Only explicitly reviewed non-Linux binary fixtures are omitted from vendored
 crates, with every omission and checksum change documented. `--development`
 creates an explicitly marked private QA archive; do not publish it as a release.
