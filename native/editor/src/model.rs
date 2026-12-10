@@ -822,18 +822,6 @@ fn string_set(value: Option<&Value>) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-// The importer prefixes copied source IDs with a fresh token per import.
-fn recording_group(source: &Value) -> Option<&str> {
-    let id = source["id"].as_str()?;
-    if let Some((prefix, suffix)) = id.split_once('-')
-        && prefix.len() == 12 && prefix.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && (matches!(suffix, "audio" | "video") || (!suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())))
-    {
-        return Some(prefix);
-    }
-    source["timeline_start"].is_number().then_some("")
-}
-
 fn validate_clip_bounds(clip: &Value, project: &Value) -> Result<()> {
     let source_id = clip
         .get("source_id")
@@ -1325,102 +1313,37 @@ impl Document {
         self.sync_studio();
     }
 
-    /// Trim the primary clip and the recording audio sharing its timeline range.
-    pub fn trim_selected(&mut self, left: bool, delta: f64, link_audio: bool) -> Result<()> {
-        let id = self.selected_id().context("Select a timeline clip first.")?;
-        let (track, index) = clip_location(&self.model, &id)
-            .context("Select a timeline clip first.")?;
-        let original = &self.model["tracks"][track]["clips"][index];
-        if !delta.is_finite() || (clip_duration(original) <= 0.04 && ((left && delta > 0.) || (!left && delta < 0.))) {
-            bail!("The clip is too short to trim further.");
-        }
-        let mut candidate = original.clone();
+    /// Trim the primary selected clip, preserving the animation/fade envelope.
+    pub fn trim_selected(&mut self, left: bool, delta: f64) -> Result<()> {
+        let id = self
+            .selected_id()
+            .ok_or_else(|| anyhow!("Select a timeline clip first."))?;
+        let (track, clip_index) = clip_location(&self.model, &id)
+            .ok_or_else(|| anyhow!("Select a timeline clip first."))?;
+        let mut candidate = self
+            .model
+            .get("tracks")
+            .and_then(|value| value.get(track))
+            .and_then(|value| value.get("clips"))
+            .and_then(|value| value.get(clip_index))
+            .cloned()
+            .ok_or_else(|| anyhow!("Select a timeline clip first."))?;
         trim_clip(&mut candidate, left, delta);
         validate_clip_bounds(&candidate, &self.project)?;
 
-        let old_start = num_at(original, "start", 0.);
-        let old_end = old_start + clip_duration(original);
-        let new_start = num_at(&candidate, "start", 0.);
-        let new_end = new_start + clip_duration(&candidate);
-        let tracks = self.model["tracks"].as_array().context("Missing timeline tracks.")?;
-        let source = |clip: &Value| {
-            self.project["sources"].as_array()?.iter().find(|source| source["id"] == clip["source_id"])
-        };
-        let group = source(original).and_then(recording_group);
-        let removed = if left { (old_start, new_start) } else { (new_end, old_end) };
-        let overlaps_removed = |clip: &Value| {
-            let start = num_at(clip, "start", 0.);
-            start < removed.1 - 0.00001 && start + clip_duration(clip) > removed.0 + 0.00001
-        };
-        // When another picture still covers the removed range, shared recording
-        // audio may still belong to it (for instance, another captured display).
-        let should_link = link_audio
-            && tracks[track]["kind"] == "video"
-            && group.is_some()
-            && removed.1 > removed.0 + 0.00001
-            && !tracks.iter().filter(|track| track["kind"] == "video" && track["visible"] != false)
-                .flat_map(|track| track["clips"].as_array().into_iter().flatten())
-                .any(|clip| clip["id"] != id && clip["mute"] != true && overlaps_removed(clip));
-
-        let mut audio_edits = vec![];
-        if should_link {
-            for (track_number, audio_track) in tracks.iter().enumerate() {
-                if audio_track["kind"] != "audio" {
-                    continue;
-                }
-                for (audio_index, audio) in audio_track["clips"].as_array().into_iter().flatten().enumerate() {
-                    if source(audio).and_then(recording_group) != group || !overlaps_removed(audio) {
-                        continue;
-                    }
-                    let start = num_at(audio, "start", 0.);
-                    let end = start + clip_duration(audio);
-                    // Preserve independent audio edits extending outside this take.
-                    let intersection_start = start.max(removed.0);
-                    let intersection_end = end.min(removed.1);
-                    let mut remaining = vec![];
-                    for (a, b) in [(start, intersection_start), (intersection_end, end)] {
-                        if b > a + 0.00001 {
-                            let mut clip = slice_clip(audio, a - start, b - start);
-                            if !remaining.is_empty() {
-                                set_string(&mut clip, "id", &uid());
-                            }
-                            validate_clip_bounds(&clip, &self.project)?;
-                            remaining.push(clip);
-                        }
-                    }
-                    audio_edits.push((track_number, audio_index, remaining));
-                }
-            }
-        }
-
-        // Compact the head of an ordinary recording as a unit. Keep the time
-        // origin for a montage or for projects with independently placed edits.
-        let close_head = should_link && left && old_start.abs() < 0.00001
-            && self.model["annotations"].as_array().is_some_and(Vec::is_empty)
-            && self.model["subtitles"].as_array().is_some_and(Vec::is_empty)
-            && tracks.iter().flat_map(|track| track["clips"].as_array().into_iter().flatten())
-                .all(|clip| {
-                    if clip["id"] == id { return true; }
-                    let start = num_at(clip, "start", 0.);
-                    source(clip).is_some_and(|item| item["type"] == "audio" && recording_group(item) == group)
-                        && start >= old_start && start + clip_duration(clip) <= old_end + 0.00001
-                });
+        let (track, clip_index) = clip_location(&self.model, &id)
+            .ok_or_else(|| anyhow!("Select a timeline clip first."))?;
         self.checkpoint();
-        self.model["tracks"][track]["clips"][index] = candidate;
-        for (track, index, clips) in audio_edits.into_iter().rev() {
-            self.model["tracks"][track]["clips"].as_array_mut().unwrap()
-                .splice(index..=index, clips);
+        if let Some(slot) = self
+            .model
+            .get_mut("tracks")
+            .and_then(|value| value.get_mut(track))
+            .and_then(|value| value.get_mut("clips"))
+            .and_then(Value::as_array_mut)
+            .and_then(|clips| clips.get_mut(clip_index))
+        {
+            *slot = candidate;
         }
-        if close_head {
-            for track in self.model["tracks"].as_array_mut().unwrap() {
-                for clip in track["clips"].as_array_mut().into_iter().flatten() {
-                    let start = num_at(clip, "start", 0.);
-                    set_number(clip, "start", (start - new_start).max(0.));
-                }
-            }
-            self.position = (self.position - new_start).max(0.);
-        }
-        self.position = self.position.min(duration(&self.model));
         self.revision = self.revision.saturating_add(1);
         self.sync_studio();
         Ok(())
@@ -1955,7 +1878,7 @@ mod tests {
         document.move_selected(-5.0);
         assert_eq!(document.selected_clip().unwrap()["start"], 0.0);
 
-        document.trim_selected(true, 0.25, false).unwrap();
+        document.trim_selected(true, 0.25).unwrap();
         assert_eq!(document.selected_clip().unwrap()["start"], 0.25);
 
         document.delete_selected();
@@ -1971,67 +1894,6 @@ mod tests {
     }
 
     #[test]
-    fn linked_trim_rebases_audio_offsets_and_redoes_as_one_edit() {
-        let directory = tempdir().unwrap();
-        let project = json!({"format":"katman","version":1,"sources":[
-            {"id":"screen","file":"screen.mkv","type":"video","timeline_start":0,"media_duration":12},
-            {"id":"mic","file":"mic.mkv","type":"audio","timeline_start":0.5,"media_duration":12}
-        ],"studio":{"width":640,"height":360,"fps":60,"annotations":[],"subtitles":[],"tracks":[
-            {"kind":"video","clips":[{"id":"v","source_id":"screen","start":0,"in":1.25,"length":10}]},
-            {"kind":"audio","clips":[{"id":"a","source_id":"mic","start":0.5,"in":0.25,"length":9.5,"gain":0.7}]}
-        ]}});
-        let path = write_project(directory.path(), &project);
-        let mut doc = Document::load(&path).unwrap();
-        doc.selected.insert("v".into());
-        let original = doc.model.clone();
-        doc.trim_selected(true, 2.0, true).unwrap();
-        assert_eq!(doc.model["tracks"][0]["clips"][0]["start"], 0.);
-        assert_eq!(doc.model["tracks"][0]["clips"][0]["in"], 3.25);
-        let audio = &doc.model["tracks"][1]["clips"][0];
-        assert_eq!(audio["start"], 0.);
-        assert_eq!(audio["in"], 1.75);
-        assert_eq!(audio["length"], 8.);
-        assert_eq!(audio["gain"], 0.7);
-        doc.undo();
-        assert_eq!(doc.model, original);
-        doc.redo();
-        assert_eq!(duration(&doc.model), 8.);
-
-        doc.trim_selected(false, -3.0, true).unwrap();
-        assert_eq!(doc.model["tracks"][1]["clips"][0]["length"], 5.);
-        assert_eq!(duration(&doc.model), 5.);
-        doc.undo();
-        assert_eq!(duration(&doc.model), 8.);
-        doc.trim_selected(false, -3.0, false).unwrap();
-        assert_eq!(doc.model["tracks"][1]["clips"][0]["length"], 8.);
-    }
-
-    #[test]
-    fn linked_trim_preserves_unrelated_imported_audio_and_following_material() {
-        let directory = tempdir().unwrap();
-        let project = json!({"format":"katman","version":1,"sources":[
-            {"id":"0123456789ab-0","file":"screen.mkv","type":"video","media_duration":12},
-            {"id":"0123456789ab-1","file":"mic.mkv","type":"audio","media_duration":20},
-            {"id":"0123456789ac-audio","file":"voiceover.wav","type":"audio","media_duration":20}
-        ],"studio":{"width":640,"height":360,"annotations":[],"subtitles":[],"tracks":[
-            {"kind":"video","clips":[{"id":"v","source_id":"0123456789ab-0","start":2,"in":0,"length":5}]},
-            {"kind":"audio","clips":[{"id":"a","source_id":"0123456789ab-1","start":2,"in":0,"length":10}]},
-            {"kind":"audio","clips":[{"id":"b","source_id":"0123456789ac-audio","start":2,"in":0,"length":10}]}
-        ]}});
-        let path = write_project(directory.path(), &project);
-        let mut doc = Document::load(&path).unwrap();
-        doc.selected.insert("v".into());
-        doc.trim_selected(false, -2., true).unwrap();
-        let audio = doc.model["tracks"][1]["clips"].as_array().unwrap();
-        assert_eq!(audio.len(), 2);
-        assert_eq!(audio[0]["length"], 3.);
-        assert_eq!(audio[1]["start"], 7.);
-        assert_eq!(audio[1]["in"], 5.);
-        assert_ne!(audio[0]["id"], audio[1]["id"]);
-        assert_eq!(doc.model["tracks"][2]["clips"][0]["length"], 10);
-    }
-
-    #[test]
     fn trim_rejects_source_overrun_without_mutating_or_checkpointing() {
         let directory = tempdir().unwrap();
         let path = write_project(directory.path(), &sample_project());
@@ -2044,7 +1906,7 @@ mod tests {
         document.primary = Some(id);
         let before = document.model.clone();
         // Extending right by 10s exceeds media_duration=2.
-        assert!(document.trim_selected(false, 10.0, false).is_err());
+        assert!(document.trim_selected(false, 10.0).is_err());
         assert_eq!(canonical(&document.model), canonical(&before));
         assert!(document.undo_stack.is_empty());
     }

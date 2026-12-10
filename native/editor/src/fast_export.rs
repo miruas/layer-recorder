@@ -213,9 +213,8 @@ fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
         thread,
         time::{Duration, Instant},
     };
-    const MAX_PROBE_BYTES: usize = 64 * 1024;
     control.check()?;
-    let mut child = Command::new("ffprobe")
+    let child = Command::new("ffprobe")
         .args(["-v", "error", "-of", "json"])
         .args(args)
         .arg(file)
@@ -225,8 +224,23 @@ fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
         .spawn()
         .context("Source validation needs FFprobe.")?;
     control.set_pid(child.id());
-    let process = ChildGuard {
-        child: &mut child,
+    struct Probe {
+        child: std::process::Child,
+        control: Arc<Control>,
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                unsafe {
+                    libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+                }
+                let _ = self.child.wait();
+            }
+            self.control.set_pid(0);
+        }
+    }
+    let mut process = Probe {
+        child,
         control: control.clone(),
     };
     let mut stdout = process.child.stdout.take().unwrap();
@@ -248,7 +262,7 @@ fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
                 Ok(0) => break,
                 Ok(count) => {
                     bytes.extend_from_slice(&part[..count]);
-                    if bytes.len() > MAX_PROBE_BYTES {
+                    if bytes.len() > 16384 {
                         bail!("Source metadata exceeds inspection limit.");
                     }
                 }
@@ -259,13 +273,13 @@ fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
         if let Some(status) = process.child.try_wait()? {
             let _ = stdout
                 .by_ref()
-                .take(((MAX_PROBE_BYTES + 1).saturating_sub(bytes.len())) as u64)
+                .take((16385usize.saturating_sub(bytes.len())) as u64)
                 .read_to_end(&mut bytes);
             break status;
         }
         thread::sleep(Duration::from_millis(10));
     };
-    if !status.success() || bytes.len() > MAX_PROBE_BYTES {
+    if !status.success() || bytes.len() > 16384 {
         bail!("Source metadata is unavailable. Choose Render instead.");
     }
     Ok(serde_json::from_slice(&bytes)?)
@@ -343,16 +357,15 @@ impl std::fmt::Display for CopyUnavailable {
 impl std::error::Error for CopyUnavailable {}
 
 const CUT_TOLERANCE: f64 = 0.00051;
-const MAX_ENCODE_SECONDS: f64 = 4.;
 
-#[derive(Clone, Copy)]
-struct Packet {
-    pts: f64,
-    keyframe: bool,
-}
-
-fn packets_near(file: &Path, time: f64, control: &Arc<Control>) -> Result<Vec<Packet>> {
-    let interval = format!("{:.6}%+#300", time + CUT_TOLERANCE);
+fn cut_timestamp(file: &Path, time: f64, keyframe: bool, control: Arc<Control>) -> Result<f64> {
+    // Read from the demuxer's nearest seek point. Limit the amount of packet
+    // inspection so very long GOPs can fall back to the accurate renderer.
+    let interval = format!(
+        "{:.6}%+#{}",
+        time + CUT_TOLERANCE,
+        if keyframe { 1 } else { 120 }
+    );
     let info = probe(
         file,
         &[
@@ -363,176 +376,39 @@ fn packets_near(file: &Path, time: f64, control: &Arc<Control>) -> Result<Vec<Pa
             "-show_entries",
             "packet=pts_time,dts_time,flags",
         ],
-        control.clone(),
+        control,
     )?;
-    let mut packets = Vec::new();
-    for packet in info["packets"]
+    info["packets"]
         .as_array()
-        .context("No video packets at the cut.")?
-    {
-        let read_time = |key: &str| packet[key].as_str().and_then(|s| s.parse::<f64>().ok());
-        let pts = read_time("pts_time").context("Missing video timestamp.")?;
-        let flags = packet["flags"]
-            .as_str()
-            .context("Missing video packet flags.")?;
-        if flags.contains('D') {
-            continue;
-        }
-        if !read_time("dts_time").is_some_and(|dts| eq(pts, dts))
-            || packets.last().is_some_and(|p: &Packet| pts <= p.pts)
-        {
-            bail!("This cut has reordered or discontinuous video timestamps.");
-        }
-        packets.push(Packet {
-            pts,
-            keyframe: flags.starts_with('K'),
-        });
-    }
-    Ok(packets)
-}
-
-struct Cut {
-    file: PathBuf,
-    length: f64,
-    first: f64,
-    end: Option<f64>,
-    copy_from: Option<f64>,
-    encode_frames: usize,
-}
-
-impl Cut {
-    fn encode_duration(&self) -> f64 {
-        self.copy_from
-            .or(self.end)
-            .unwrap_or(self.first + self.length)
-            - self.first
-    }
-}
-
-fn plan_cut(file: &Path, clip: &Input, control: &Arc<Control>) -> Result<Cut> {
-    let packets = packets_near(file, clip.seek, control)?;
-    let start_index = packets
-        .iter()
-        .position(|p| p.pts + CUT_TOLERANCE >= clip.seek)
-        .context("The first frame is outside the bounded cut window.")?;
-    let first = packets[start_index].pts;
-    let requested_end = clip.seek + clip.length;
-    let end = if eq(requested_end, clip.source_duration) {
-        None
-    } else {
-        let points = packets_near(file, requested_end, control)?;
-        Some(
-            points
-                .iter()
-                .find(|p| p.pts + CUT_TOLERANCE >= requested_end)
-                .context("The final frame is outside the bounded cut window.")?
-                .pts,
-        )
-    };
-    if end.is_some_and(|t| t <= first) {
-        bail!("The video range is shorter than one frame.");
-    }
-    let last = end.unwrap_or(clip.source_duration);
-    let mut encode_frames = 0;
-    let mut copy_from = None;
-    for p in &packets[start_index..] {
-        if p.pts >= last - 0.00001 {
-            break;
-        }
-        if p.keyframe {
-            copy_from = Some(p.pts);
-            break;
-        }
-        encode_frames += 1;
-    }
-    let cut = Cut {
-        file: file.to_owned(),
-        length: clip.length,
-        first,
-        end,
-        copy_from,
-        encode_frames,
-    };
-    if copy_from.is_none()
-        && packets
-            .last()
-            .is_none_or(|p| end.map_or(packets.len() == 300, |end| p.pts < end - 0.00001))
-    {
-        bail!("The next keyframe is outside the bounded cut window.");
-    }
-    if encode_frames > 0 && cut.encode_duration() > MAX_ENCODE_SECONDS {
-        bail!("The next keyframe is too far away for a partial encode.");
-    }
-    Ok(cut)
-}
-
-struct Concat {
-    recipe: tempfile::NamedTempFile,
-    _parts: Option<tempfile::TempDir>,
-    smart_codec: Option<&'static str>,
-    encoded_frames: usize,
-}
-
-fn write_part(
-    list: &mut impl std::io::Write,
-    file: &Path,
-    input: Option<f64>,
-    output: Option<f64>,
-    length: f64,
-) -> Result<()> {
-    let file = file
-        .to_str()
-        .filter(|s| !s.contains(['\n', '\r']))
-        .context("This media path cannot be written to a concat list.")?;
-    writeln!(list, "file 'file:{}'", file.replace('\'', "'\\''"))?;
-    if let Some(input) = input {
-        writeln!(list, "inpoint {input:.6}")?;
-    }
-    if let Some(output) = output {
-        writeln!(list, "outpoint {output:.6}")?;
-    }
-    writeln!(list, "duration {length:.6}")?;
-    Ok(())
-}
-
-fn prepare_part(cmd: &mut Command, target: &Path, control: &Arc<Control>) -> Result<()> {
-    let errors = tempfile::tempfile()?;
-    cmd.arg(target)
-        .process_group(0)
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(errors.try_clone()?));
-    control.check()?;
-    let mut child = cmd.spawn().context("Could not prepare the cut.")?;
-    control.set_pid(child.id());
-    let guard = ChildGuard {
-        child: &mut child,
-        control: control.clone(),
-    };
-    control.check()?;
-    let status = guard.child.wait()?;
-    control.check()?;
-    if !status.success() {
-        bail!("Could not prepare the cut: {}", error_tail(errors)?);
-    }
-    Ok(())
+        .into_iter()
+        .flatten()
+        .find_map(|packet| {
+            let pts = packet["pts_time"].as_str()?.parse::<f64>().ok()?;
+            let dts = packet["dts_time"].as_str()?.parse::<f64>().ok()?;
+            let flags = packet["flags"].as_str()?;
+            ((pts - time).abs() <= CUT_TOLERANCE
+                && eq(pts, dts)
+                && !flags.contains('D')
+                && (!keyframe || flags.starts_with('K')))
+            .then_some(pts)
+        })
+        .context("The cut is not on a copyable video boundary.")
 }
 
 fn concat_input(
     root: &Path,
-    parent: &Path,
     model: &Value,
     clips: &[Input],
     control: &Arc<Control>,
-) -> Result<Concat> {
+) -> Result<tempfile::NamedTempFile> {
     use std::{collections::HashMap, io::Write};
-    let mut recipe = tempfile::Builder::new()
-        .suffix(".ffconcat")
-        .tempfile_in(parent)?;
-    writeln!(recipe, "ffconcat version 1.0")?;
+    let mut listing = tempfile::Builder::new().suffix(".ffconcat").tempfile()?;
+    writeln!(listing, "ffconcat version 1.0")?;
     let mut inspected = HashMap::<&str, (PathBuf, Value)>::new();
     let mut stream = None;
-    let mut cuts = Vec::with_capacity(clips.len());
 
+    // Adapt the LosslessCut stream-copy concat workflow to Layer's video-only
+    // recording sources. Audio is assembled independently on the output clock.
     for clip in clips {
         let (file, info) = match inspected.entry(&clip.file) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -552,176 +428,41 @@ fn concat_input(
                 Some("h264" | "hevc" | "av1")
             )
             || current["extradata_hash"].as_str().is_none()
-            || !current["start_time"]
-                .as_str()
-                .and_then(|s| s.parse::<f64>().ok())
-                .is_some_and(|t| eq(t, 0.))
+            || !eq(
+                current["start_time"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(f64::NAN),
+                0.,
+            )
         {
             bail!(
-                "Joining and cutting require zero-start video-only streams with no reordered frames."
+                "Joining and cutting require a zero-start video-only stream with no reordered frames."
             );
         }
         if stream.as_ref().is_some_and(|first| first != current) {
             bail!("Video streams use different settings.");
         }
         stream.get_or_insert_with(|| current.clone());
-        cuts.push(plan_cut(file, clip, control)?);
-    }
-    let encoded_frames = cuts.iter().map(|cut| cut.encode_frames).sum();
-    if encoded_frames == 0 {
-        for cut in cuts {
-            write_part(&mut recipe, &cut.file, Some(cut.first), cut.end, cut.length)?;
-        }
-        recipe.flush()?;
-        return Ok(Concat {
-            recipe,
-            _parts: None,
-            smart_codec: None,
-            encoded_frames,
-        });
-    }
-
-    // LosslessCut's Smart Cut workflow encodes the head up to the next
-    // keyframe and stream-copies the remaining packets. The two encoders can
-    // use different parameter sets. Put the correct headers in-band at IDRs
-    // before feeding the pieces to the concat demuxer.
-    let stream = stream.context("No video stream to cut.")?;
-    if stream["pix_fmt"] != "yuv420p"
-        || matches!(
-            stream["color_transfer"].as_str(),
-            Some("smpte2084" | "arib-std-b67")
-        )
-        || !matches!(
-            stream["field_order"].as_str(),
-            None | Some("unknown" | "progressive")
-        )
-    {
-        bail!("Partial encoding requires progressive 8-bit SDR video.");
-    }
-    let (codec, encoder, repeat_headers, annex_b) = match stream["codec_name"].as_str() {
-        Some("hevc") => (
-            "hevc",
-            "libx265",
-            [
-                "-x265-params",
-                "pools=4:frame-threads=2:repeat-headers=1:open-gop=0:log-level=error",
-            ],
-            "hevc_mp4toannexb",
-        ),
-        Some("h264") => (
-            "h264",
-            "libx264",
-            ["-x264-params", "repeat-headers=1:open-gop=0"],
-            "h264_mp4toannexb",
-        ),
-        _ => bail!("Partial encoding currently requires H.264 or HEVC."),
-    };
-    let parts = tempfile::Builder::new()
-        .prefix(".layer-cut-")
-        .tempdir_in(parent)?;
-    for (index, cut) in cuts.into_iter().enumerate() {
-        let mut head_length = 0.;
-        if cut.encode_frames > 0 {
-            let target = parts.path().join(format!("head-{index}.mkv"));
-            let mut cmd = Command::new("ffmpeg");
-            cmd.args([
-                "-v",
-                "error",
-                "-xerror",
-                "-nostdin",
-                "-y",
-                "-threads",
-                "4",
-                "-ss",
-                &format!("{:.6}", cut.first),
-                "-i",
-            ])
-            .arg(&cut.file)
-            .args([
-                "-map",
-                "0:v:0",
-                "-an",
-                "-frames:v",
-                &cut.encode_frames.to_string(),
-                "-fps_mode",
-                "passthrough",
-                "-c:v",
-                encoder,
-                "-preset",
-                "ultrafast",
-                "-pix_fmt",
-                "yuv420p",
-                "-crf",
-                "16",
-                "-bf",
-                "0",
-                "-threads",
-                "4",
-            ])
-            .args(repeat_headers);
-            prepare_part(&mut cmd, &target, control)?;
-            head_length = cut.encode_duration();
-            let duration = if cut.copy_from.is_some() {
-                head_length
-            } else {
-                cut.length
-            };
-            write_part(&mut recipe, &target, None, None, duration)?;
-        }
-        if let Some(from) = cut.copy_from {
-            let target = parts.path().join(format!("copy-{index}.mkv"));
-            let mut cmd = Command::new("ffmpeg");
-            cmd.args([
-                "-v",
-                "error",
-                "-xerror",
-                "-nostdin",
-                "-y",
-                "-ss",
-                &format!("{from:.6}"),
-                "-i",
-            ])
-            .arg(&cut.file)
-            .args(["-map", "0:v:0", "-an", "-c:v", "copy", "-bsf:v", annex_b]);
-            if let Some(end) = cut.end {
-                cmd.args(["-t", &format!("{:.6}", end - from)]);
+        let file_name = file
+            .to_str()
+            .filter(|s| !s.contains(['\n', '\r']))
+            .context("This media path cannot be written to a concat list.")?;
+        let start = cut_timestamp(file, clip.seek, true, control.clone())?;
+        let end = clip.seek + clip.length;
+        writeln!(listing, "file 'file:{}'", file_name.replace('\'', "'\\''"))?;
+        writeln!(listing, "inpoint {start:.6}")?;
+        if !eq(end, clip.source_duration) {
+            let end = cut_timestamp(file, end, false, control.clone())?;
+            if end <= start {
+                bail!("The video range is shorter than one frame.");
             }
-            prepare_part(&mut cmd, &target, control)?;
-            write_part(&mut recipe, &target, None, None, cut.length - head_length)?;
+            writeln!(listing, "outpoint {end:.6}")?;
         }
+        writeln!(listing, "duration {:.6}", clip.length)?;
     }
-    recipe.flush()?;
-    Ok(Concat {
-        recipe,
-        _parts: Some(parts),
-        smart_codec: Some(codec),
-        encoded_frames,
-    })
-}
-
-struct ChildGuard<'a> {
-    child: &'a mut std::process::Child,
-    control: Arc<Control>,
-}
-
-impl Drop for ChildGuard<'_> {
-    fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-            }
-            let _ = self.child.wait();
-        }
-        self.control.set_pid(0);
-    }
-}
-
-fn error_tail(mut file: fs::File) -> Result<String> {
-    use std::io::{Seek, SeekFrom};
-    let mut result = String::new();
-    file.seek(SeekFrom::End(-(file.metadata()?.len().min(3500) as i64)))?;
-    file.read_to_string(&mut result)?;
-    Ok(result)
+    listing.flush()?;
+    Ok(listing)
 }
 
 pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Result<Value> {
@@ -742,6 +483,13 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
     let video_file = media(root, &first.file)?;
     let needs_concat =
         plan.video.len() > 1 || !eq(first.seek, 0.) || !eq(first.length, first.source_duration);
+    let listing = if needs_concat {
+        Some(concat_input(root, model, &plan.video, &control).map_err(CopyUnavailable)?)
+    } else {
+        inspect_source(&video_file, model, plan.duration, control.clone())
+            .map_err(CopyUnavailable)?;
+        None
+    };
     let destination = PathBuf::from(
         request["output"]
             .as_str()
@@ -765,15 +513,6 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
     if !["mp4", "mkv", "mov"].contains(&ext.as_str()) {
         bail!("Original-quality export supports MP4, MOV and MKV.");
     }
-    let listing = if needs_concat {
-        Some(concat_input(root, &parent, model, &plan.video, &control).map_err(CopyUnavailable)?)
-    } else {
-        inspect_source(&video_file, model, plan.duration, control.clone())
-            .map_err(CopyUnavailable)?;
-        None
-    };
-    let smart_codec = listing.as_ref().and_then(|input| input.smart_codec);
-    let encoded_frames = listing.as_ref().map_or(0, |input| input.encoded_frames);
     let temp = tempfile::Builder::new()
         .prefix(".layer-quick-")
         .suffix(&format!(".{ext}"))
@@ -793,7 +532,7 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
             "0",
             "-i",
         ])
-        .arg(listing.recipe.path());
+        .arg(listing.path());
     } else {
         cmd.arg("-i").arg(&video_file);
     }
@@ -808,21 +547,6 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
         .arg(media(root, &input.file)?);
     }
     cmd.args(["-map", "0:v:0", "-c:v", "copy"]);
-    if smart_codec.is_some() {
-        cmd.arg("-xerror");
-    }
-    if ext == "mp4" || ext == "mov" {
-        // These sample entries permit new parameter sets in the bitstream.
-        match smart_codec {
-            Some("hevc") => {
-                cmd.args(["-tag:v", "hev1"]);
-            }
-            Some("h264") => {
-                cmd.args(["-tag:v", "avc3"]);
-            }
-            _ => {}
-        }
-    }
     if plan.audio.is_empty() {
         cmd.arg("-an");
     } else {
@@ -868,7 +592,22 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
     control.check()?;
     let mut child = cmd.spawn().context("Could not start packet-copy export")?;
     control.set_pid(child.id());
-    let guard = ChildGuard {
+    struct Guard<'a> {
+        child: &'a mut std::process::Child,
+        control: Arc<Control>,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                unsafe {
+                    libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+                }
+                let _ = self.child.wait();
+            }
+            self.control.set_pid(0);
+        }
+    }
+    let guard = Guard {
         child: &mut child,
         control: control.clone(),
     };
@@ -886,7 +625,11 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
     let status = guard.child.wait()?;
     control.check()?;
     if !status.success() {
-        let error = error_tail(errors)?;
+        let mut error = String::new();
+        let mut tail = errors;
+        use std::io::{Seek, SeekFrom};
+        tail.seek(SeekFrom::End(-(tail.metadata()?.len().min(3500) as i64)))?;
+        tail.read_to_string(&mut error)?;
         return Err(
             CopyUnavailable(anyhow::anyhow!("Original-quality export failed. {error}")).into(),
         );
@@ -898,10 +641,9 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
     fs::hard_link(temp.path(), &destination)
         .context("Destination already exists or cannot be created")?;
     progress(1.);
-    Ok(json!({"file":destination,
-            "method":if encoded_frames > 0 {"video_smart_cut"} else if needs_concat {"video_concat_copy"} else {"video_stream_copy"},
-            "video_reencoded":encoded_frames > 0, "encoded_boundary_frames":encoded_frames,
-            "audio_mixed":!plan.audio.is_empty()}))
+    Ok(
+        json!({"file":destination,"method":if needs_concat {"video_concat_copy"} else {"video_stream_copy"},"video_reencoded":false,"audio_mixed":!plan.audio.is_empty()}),
+    )
 }
 
 #[cfg(test)]
@@ -997,26 +739,6 @@ mod tests {
             .collect()
     }
 
-    fn frame_hashes(path: &Path) -> Vec<String> {
-        let result = Command::new("ffmpeg")
-            .args(["-v", "error", "-xerror", "-threads", "2", "-i"])
-            .arg(path)
-            .args(["-map", "0:v:0", "-f", "framemd5", "-"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        String::from_utf8(result.stdout)
-            .unwrap()
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .map(|line| line.rsplit(',').next().unwrap().trim().to_owned())
-            .collect()
-    }
-
     #[test]
     fn concat_keeps_the_selected_packets_in_timeline_order() {
         if Command::new("ffmpeg").arg("-version").output().is_err() {
@@ -1073,64 +795,10 @@ mod tests {
         let output = dir.path().join("non-keyframe.mp4");
         request["output"] = json!(output);
         request["model"]["tracks"][0]["clips"][1]["in"] = json!(0.96);
-        let result = run(&request, Control::standalone(), |_| {}).unwrap();
-        assert_eq!(result["method"], "video_smart_cut");
-        assert_eq!(result["encoded_boundary_frames"], 1);
-        let decoded = frame_hashes(&output);
-        let reference = frame_hashes(&source);
-        assert_eq!(decoded.len(), 37);
-        assert_eq!(decoded[1..25], reference[25..49]);
-        assert_eq!(decoded[25..], reference[..12]);
+        let error = run(&request, Control::standalone(), |_| {}).unwrap_err();
+        assert!(error.is::<CopyUnavailable>(), "{error:#}");
+        assert!(!output.exists());
     }
-    #[test]
-    fn hevc_smart_cut_keeps_decoded_body_and_frame_count() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("media")).unwrap();
-        let source = dir.path().join("media/source.mkv");
-        let status = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=640x360:r=60:d=2",
-                "-c:v",
-                "libx265",
-                "-preset",
-                "ultrafast",
-                "-bf",
-                "0",
-                "-x265-params",
-                "pools=2:frame-threads=2:keyint=60:scenecut=0:open-gop=0:log-level=error",
-            ])
-            .arg(&source)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let (mut project, mut model) = fixture();
-        project["format"] = json!("katman");
-        project["version"] = json!(1);
-        model["fps"] = json!(60);
-        model["tracks"][0]["clips"][0]["in"] = json!(0.032623045);
-        model["tracks"][0]["clips"][0]["length"] = json!(1.5);
-        let path = dir.path().join("project.katman");
-        fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
-        let reference = frame_hashes(&source);
-        for filename in ["smart.mp4", "smart.mkv", "smart.mov"] {
-            let output = dir.path().join(filename);
-            let request = json!({"path":path,"model":model,"output":output});
-            let result = run(&request, Control::standalone(), |_| {}).unwrap();
-            assert_eq!(result["encoded_boundary_frames"], 58);
-            let decoded = frame_hashes(&output);
-            assert_eq!(decoded.len(), 90, "{filename}");
-            assert_eq!(decoded[58..], reference[60..92], "{filename}");
-        }
-    }
-
     #[test]
     fn real_packet_copy_keeps_video_samples_and_mixes_audio() {
         if Command::new("ffmpeg").arg("-version").output().is_err() {

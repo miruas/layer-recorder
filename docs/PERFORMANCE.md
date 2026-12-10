@@ -87,7 +87,7 @@ The measurements demonstrate avoiding an entire-timeline encode before playback.
 
 ## Final export
 
-Eligible clips and contiguous cuts can bypass video rendering and encoding through the Rust packet-copy worker. Selected audio is mixed separately. Compatible cuts between keyframes can encode only the boundary frames and copy the rest. Other edited or composited scenes use the accurate renderer, which avoids redundant static filter work and exposes codec-specific speed controls. See [Quick export](FAST_EXPORT.md) for eligibility, timing limitations and a measured example.
+Eligible clips and contiguous cuts can bypass video rendering and encoding through the Rust packet-copy worker. Selected audio is mixed separately. Cuts outside safe packet boundaries and edited or composited scenes use the accurate renderer, which avoids redundant static filter work and exposes codec-specific speed controls. See [Quick export](FAST_EXPORT.md) for eligibility, timing limitations and a measured example.
 
 ## Remaining costs
 
