@@ -173,7 +173,7 @@ def copy_file(source: Path, destination: Path, label: str):
     destination.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
 
 
-def copy_git_checkout(source: Path, destination: Path, *, expected: str | None = None):
+def copy_git_checkout(source: Path, destination: Path, *, expected: str | None = None, patch: Path | None = None):
     revision = git('rev-parse', 'HEAD', cwd=source)
     if expected and revision != expected:
         raise RuntimeError('External checkout does not match native-lock.json: ' + source.name)
@@ -199,6 +199,13 @@ def copy_git_checkout(source: Path, destination: Path, *, expected: str | None =
             if not file.exists():
                 raise RuntimeError('Missing tracked external source: ' + name)
             copy_file(file, destination/relative, name)
+    if patch:
+        summary = subprocess.check_output(['git', 'apply', '--summary', patch], cwd=source, text=True)
+        for line in summary.splitlines():
+            created = re.fullmatch(r' create mode [0-7]+ (.+)', line)
+            if created:
+                relative = safe_relative(created[1])
+                copy_file(source/relative, destination/relative, relative.as_posix())
     return {'revision': revision, 'submodules': submodules, 'omitted_upstream_test_media': omitted}
 
 
@@ -346,16 +353,21 @@ def vendor_rust(stage: Path, cargo: str, cargo_home: Path):
     # The Flatpak builder invokes Cargo at the project root with --manifest-path.
     # Cargo discovers configuration from that working directory, so a per-crate
     # .cargo directory would silently be ignored during the packaged build.
-    run(cargo, 'vendor', '--locked', '--manifest-path', ROOT/'native/editor/Cargo.toml',
-        '--sync', ROOT/'native/recorder/Cargo.toml', project/'vendor',
+    manifests = {
+        'editor': ROOT/'native/editor/Cargo.toml',
+        'recorder': ROOT/'native/recorder/Cargo.toml',
+        'concat': ROOT/'build/native/concat/source/src/Cargo.toml',
+    }
+    run(cargo, 'vendor', '--locked', '--manifest-path', manifests['editor'],
+        '--sync', manifests['recorder'], '--sync', manifests['concat'], project/'vendor',
         env=environment, stdout=subprocess.DEVNULL)
     modifications = sanitize_vendor(project/'vendor')
     (project/'VENDOR_MODIFICATIONS.json').write_text(json.dumps(modifications, indent=2, sort_keys=True)+'\n')
     (project/'.cargo').mkdir(exist_ok=True)
     (project/'.cargo/config.toml').write_text('[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n')
     records = []
-    for component in ('editor', 'recorder'):
-        packages = tomllib.loads((ROOT/'native'/component/'Cargo.lock').read_text())['package']
+    for component, manifest in manifests.items():
+        packages = tomllib.loads(manifest.with_name('Cargo.lock').read_text())['package']
         records.append({'component': component, 'packages': [
             {key: package[key] for key in ('name', 'version', 'source', 'checksum') if key in package}
             for package in packages]})
@@ -372,7 +384,7 @@ def helper_snapshot(destination: Path, spec: dict):
 REBUILD = '''# Layer Flatpak corresponding sources
 
 This archive contains the indexed Layer tree, pinned patched GSRUI and its
-submodules, pinned whisper.cpp sources, locked vendored Rust dependencies,
+submodules, pinned whisper.cpp and patched Concat sources, locked vendored Rust dependencies,
 original checksum-verified capture/renderer/helper/driver source archives,
 Python source distributions, and optional reviewed sources/build recipes for
 additional native libraries. OpenCV is built without its own multimedia libraries;
@@ -387,7 +399,8 @@ Freedesktop SDK/runtime and compiler packages as documented system components.
 Those platform packages are obtained separately from Flathub's source repositories.
 
 To rebuild, enter layer-recorder and follow docs/FLATPAK.md. Restore external/gsr-ui
-to build/native/gsr-ui/source and external/whisper to build/native/whisper/source.
+to build/native/gsr-ui/source, external/whisper to build/native/whisper/source,
+and external/concat to build/native/concat/source.
 The external trees already include Layer patches; do not apply them a second time.
 The bundled build helper uses existing source directories with --reuse and verifies
 their .layer-source.json snapshot metadata. Preserve these directories and metadata
@@ -448,7 +461,7 @@ def main():
     version = tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version']
     if args.check:
         print(json.dumps({'version': version, 'index_ready': subprocess.run(['git', 'diff', '--quiet'], cwd=ROOT).returncode == 0,
-                          'external_checkouts': {name: (ROOT/'build/native'/name/'source').is_dir() for name in ('gsr-ui', 'whisper')},
+                          'external_checkouts': {name: (ROOT/'build/native'/name/'source').is_dir() for name in ('gsr-ui', 'whisper', 'concat')},
                           'cargo_available': bool(shutil.which(args.cargo)),
                           'wheel_source_manifest': bool(args.wheel_sources and args.wheel_sources.is_file()),
                           'release_requires': ['staged audited public tree', 'matching completed Flatpak build',
@@ -472,8 +485,13 @@ def main():
         stage.mkdir()
         index = public_index(stage/'layer-recorder')
         external = {}
-        for name in ('gsr-ui', 'whisper'):
-            external[name] = copy_git_checkout(ROOT/'build/native'/name/'source', stage/'external'/name, expected=lock[name]['revision'])
+        for name in ('gsr-ui', 'whisper', 'concat'):
+            spec = lock[name]
+            patch = ROOT/spec['patch'] if name == 'concat' else None
+            external[name] = copy_git_checkout(
+                ROOT/'build/native'/name/'source', stage/'external'/name,
+                expected=spec['revision'], patch=patch,
+            )
             external[name]['snapshot'] = helper_snapshot(stage/'external'/name, lock[name])
         records = pinned_archives(stage, build)
         records += python_sdists(stage, build/'source-sdists', fetch=args.fetch_sdists)
@@ -483,7 +501,7 @@ def main():
                     'layer_head': git('rev-parse', 'HEAD'), 'development_candidate': args.development,
                     'flatpak_binary_provenance': binary_manifest, 'external': external, 'archives': records, 'rust': rust, 'rust_vendor_modifications': vendor_modifications,
                     'system_components': {'platform': 'org.freedesktop.Platform/26.08', 'sdk': 'org.freedesktop.Sdk/26.08',
-                                          'rust_sdk_extension': 'org.freedesktop.Sdk.Extension.rust-stable/26.08'}}
+                                          'sdk_extensions': binary_manifest['sdk_extension_commits']}}
         (stage/'SOURCE_MANIFEST.json').write_text(json.dumps(manifest, indent=2, sort_keys=True)+'\n')
         (stage/'REBUILD.md').write_text(REBUILD)
         sums = []

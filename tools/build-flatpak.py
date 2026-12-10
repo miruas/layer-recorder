@@ -35,7 +35,10 @@ SANDBOX_ROOT = "/run/layer-src"
 DEFAULT_APP_ID = "io.github.miruas.Layer"
 DEFAULT_RUNTIME = "org.freedesktop.Platform"
 DEFAULT_SDK = "org.freedesktop.Sdk"
-DEFAULT_SDK_EXTENSIONS = ("org.freedesktop.Sdk.Extension.rust-stable",)
+DEFAULT_SDK_EXTENSIONS = (
+    "org.freedesktop.Sdk.Extension.rust-stable",
+    "org.freedesktop.Sdk.Extension.llvm22",
+)
 DEFAULT_RUNTIME_VERSION = "26.08"
 DEFAULT_BRANCH = "stable"
 DEFAULT_RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
@@ -342,6 +345,7 @@ def prepare_inputs(args: argparse.Namespace, paths: dict[str, Path | str]) -> No
     if (ROOT / 'build/native/gsr-ui/source').is_dir():
         command.append('--reuse')
     run(command)
+    run([sys.executable, ROOT / 'tools/build-native.py', 'layer-editor', '--prepare-only'])
 
 
 def gsr_ui_command(args: argparse.Namespace) -> list[str]:
@@ -391,6 +395,8 @@ def build_script(args: argparse.Namespace, paths: dict[str, Path | str], version
     gsr_ui_stage = str(paths["gsr_ui_stage"]).replace(str(ROOT), SANDBOX_ROOT, 1)
     gsr_ui_input = str(paths["gsr_ui_input"]).replace(str(ROOT), SANDBOX_ROOT, 1) if args.gsr_ui_dir else ""
     libexec_input = str(paths["libexec_input"]).replace(str(ROOT), SANDBOX_ROOT, 1) if args.libexec_dir else ""
+    clang = next(name.rsplit(".", 1)[1] for name in args.sdk_extensions
+                 if name.startswith("org.freedesktop.Sdk.Extension.llvm"))
     ui_command = gsr_ui_command(args)
 
     lines = [
@@ -438,6 +444,9 @@ def build_script(args: argparse.Namespace, paths: dict[str, Path | str], version
         "cargo build -j \"$LAYER_JOBS\" --locked --release --manifest-path native/editor/Cargo.toml",
         "cargo build -j \"$LAYER_JOBS\" --locked --release --manifest-path native/recorder/Cargo.toml",
         "",
+        "# Build the integrated Layer window against this SDK's shared FFmpeg.",
+        f"LIBCLANG_PATH=/usr/lib/sdk/{clang}/lib CARGO_BUILD_JOBS=\"$LAYER_JOBS\" LAYER_EDITOR_BIN_DIR=\"$LAYER_STAGE/bin\" python3 tools/build-native.py layer-editor",
+        "",
         "# The fork is configured exactly like the official GSR Flatpak: static FFmpeg",
         "# 9 for older NVIDIA GPUs, no host capabilities, no systemd unit and no modprobe",
         "# file.  The root-side KMS helper is handled outside the app.",
@@ -478,6 +487,7 @@ def build_script(args: argparse.Namespace, paths: dict[str, Path | str], version
         "fi",
         "test -x \"$LAYER_STAGE/overlay/bin/gsr-ui\"",
         "",
+        "strip \"$LAYER_STAGE/bin/layer-editor\"",
         "install -Dm755 \"$LAYER_CARGO_TARGET/release/layer-studio\" \"$LAYER_STAGE/bin/layer-studio\"",
         "install -Dm755 \"$LAYER_CARGO_TARGET/release/layer-recorderd\" \"$LAYER_STAGE/bin/layer-recorderd\"",
         "",
@@ -603,6 +613,11 @@ def stage_static(args: argparse.Namespace, paths: dict[str, Path | str], version
         if source.is_file():
             shutil.copy2(source, components / name)
 
+    concat_licenses = components / "concat"
+    concat_licenses.mkdir(exist_ok=True)
+    for name in ("LICENSE", "LICENSING.md", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(ROOT / "build/native/concat/source" / name, concat_licenses / name)
+
     # The GSR desktop helpers run on the host through the system installation.
     # Keep their documented root share paths available alongside the overlay.
     helper_resources = app / 'share/gsr-ui'
@@ -635,6 +650,7 @@ def stage_static(args: argparse.Namespace, paths: dict[str, Path | str], version
         "dirty": bool(git("status", "--porcelain")),
         "gpu_screen_recorder": json.loads((ROOT / "packaging/native-lock.json").read_text())["gpu-screen-recorder"],
         "gsr_ui": json.loads((ROOT / "packaging/native-lock.json").read_text())["gsr-ui"],
+        "concat": json.loads((ROOT / "packaging/native-lock.json").read_text())["concat"],
         "python_packages": read_requirements(),
         "python_source_builds": json.loads((app/"share/doc/layer-recorder/PYTHON_SOURCE_BUILDS.json").read_text()),
         "models": "not bundled; automatic speech recognition requires a user-provided model",
@@ -689,7 +705,8 @@ def stage_rust_licenses(app: Path, paths: dict[str, Path | str]) -> None:
     assert isinstance(cargo_home, Path)
     registry_roots = list((cargo_home / "registry" / "src").glob("*"))
     packages: dict[tuple[str, str], Path] = {}
-    for manifest in (ROOT / "native/editor/Cargo.lock", ROOT / "native/recorder/Cargo.lock"):
+    for manifest in (ROOT / "native/editor/Cargo.lock", ROOT / "native/recorder/Cargo.lock",
+                     ROOT / "build/native/concat/source/src/Cargo.lock"):
         try:
             with manifest.open("rb") as handle:
                 data = tomllib.load(handle)
@@ -744,6 +761,7 @@ def validate_stage(args: argparse.Namespace, paths: dict[str, Path | str]) -> No
     app = appdir / "files"
     required = (
         "bin/layer",
+        "lib/layer-recorder/bin/layer-editor",
         "lib/layer-recorder/bin/layer-studio",
         "lib/layer-recorder/bin/layer-recorderd",
         "lib/layer-recorder/bin/gpu-screen-recorder",
@@ -869,7 +887,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--runtime", default=DEFAULT_RUNTIME, help="Flatpak runtime (default: %(default)s)")
     parser.add_argument("--sdk", default=DEFAULT_SDK, help="Flatpak SDK (default: %(default)s)")
     parser.add_argument("--runtime-version", default=DEFAULT_RUNTIME_VERSION, help="runtime/SDK branch (default: %(default)s)")
-    parser.add_argument("--sdk-extension", dest="sdk_extensions", action="append", default=None, help="SDK extension to include (repeatable; default: rust-stable)")
+    parser.add_argument("--sdk-extension", dest="sdk_extensions", action="append", default=None, help="SDK extension to include (repeatable; default: rust-stable and llvm22)")
     parser.add_argument("--arch", default=host_arch(), help="target architecture; must match the host (default: %(default)s)")
     parser.add_argument("--branch", default=DEFAULT_BRANCH, help="app branch (default: %(default)s)")
     parser.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD, help="flatpak build directory inside the checkout (default: build/flatpak08)")
@@ -896,8 +914,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.sdk_extensions is None:
         args.sdk_extensions = list(DEFAULT_SDK_EXTENSIONS)
-    if not args.sdk_extensions:
-        die("at least one SDK extension is required (rust-stable)")
+    if DEFAULT_SDK_EXTENSIONS[0] not in args.sdk_extensions:
+        die("the rust-stable SDK extension is required")
+    if not any(name.startswith("org.freedesktop.Sdk.Extension.llvm") and
+               name.rsplit(".", 1)[1].removeprefix("llvm").isdigit() for name in args.sdk_extensions):
+        die("an LLVM SDK extension is required for the integrated editor")
     if args.jobs < 1:
         die("--jobs must be positive")
     if args.gsr_ui_dir and args.gsr_ui_builder not in ("auto", "external"):

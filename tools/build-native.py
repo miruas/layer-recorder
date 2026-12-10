@@ -51,7 +51,7 @@ def layer_editor(prepare_only):
     if not target.is_absolute():
         target = workspace / target
     binary = target / profile / "concat"
-    bin_dir = ROOT / "bin"
+    bin_dir = Path(os.environ.get("LAYER_EDITOR_BIN_DIR", ROOT / "bin"))
     bin_dir.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".editor-", dir=bin_dir) as stage:
         staged = Path(stage) / "layer-editor"

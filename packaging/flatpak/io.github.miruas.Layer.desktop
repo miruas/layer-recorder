@@ -2,9 +2,9 @@
 Type=Application
 Name=Layer
 Comment=Independent-source recording and video editing
-Exec=layer ui --legacy-editor %f
+Exec=layer ui %f
 Icon=io.github.miruas.Layer
 Terminal=false
 Categories=AudioVideo;Recorder;Video;
 MimeType=application/x-katman-project;
-StartupWMClass=layer-recorder
+StartupWMClass=io.github.miruas.Layer
