@@ -153,8 +153,7 @@ struct Studio {
     qa_play_seconds:Option<f64>,
     qa_play_started:Option<Instant>,
     output_frame: Option<PathBuf>,
-    drag_origin: Option<f64>,
-    trim_anchor: Option<(f32, f64)>,
+    drag_origin: Option<Vec<(String, f64)>>,
     timeline_zoom:f32,
     timeline_snap:bool,
     crossfade_seconds:f64,
@@ -322,7 +321,6 @@ impl Studio {
             qa_panel: std::env::args().collect::<Vec<_>>().windows(2).find(|args|args[0]=="--qa-panel").map(|args|args[1].clone()),
             output_frame: None,
             drag_origin: None,
-            trim_anchor: None,
             timeline_zoom:1.,timeline_snap:true,crossfade_seconds:0.5,
         };
         s.advanced_draft=s.cfg.get("capture_advanced").cloned().unwrap_or_else(||json!({}));
@@ -474,8 +472,6 @@ impl Studio {
                 if let Some(id)=doc.model["tracks"].as_array().and_then(|tracks|tracks.iter().find(|t|t["kind"]=="video")).and_then(|t|t["clips"].as_array()).and_then(|c|c.first()).and_then(|c|c["id"].as_str()).map(str::to_string){doc.selected.insert(id.clone());doc.primary=Some(id);}
                 self.waveforms.clear();
                 let id=self.jobs.start_after(&self.root,"waveforms",json!({"path":doc.path}),self.saver.barrier(doc.path.clone()));self.job_context.insert(id,(doc.path.clone(),doc.revision));
-                self.drag_origin = None;
-                self.trim_anchor = None;
                 self.document = Some(doc);
                 if let Some(gpu)=&self.gpu{gpu.invalidate_cached();}
                 self.fast_cache.clear();self.overlays.clear();self.playback_base=None;self.underlay=false;self.underlay_texture=None;self.underlay_cached=None;self.underlay_pending=None;self.fast_scene=None;self.fast_key=None;
@@ -1185,20 +1181,6 @@ impl Studio {
             });
             ui.menu_button("Edit",|ui|{
                 for(label,op)in[("Undo","undo"),("Redo","redo"),("Remove selected","delete")]{if ui.button(label).clicked(){operation=Some(op);ui.close();}}
-                ui.separator();
-                let inside_clip = self.document.as_ref().is_some_and(|doc| {
-                    doc.selected_clip().is_some_and(|clip| {
-                        let start = number(clip, "start", 0.);
-                        let end = start + model::clip_duration(clip);
-                        doc.position > start && doc.position < end
-                    })
-                });
-                for (label, op) in [("Trim start to playhead", "trim_start"), ("Trim end to playhead", "trim_end")] {
-                    if ui.add_enabled(inside_clip, egui::Button::new(label)).clicked() {
-                        operation = Some(op);
-                        ui.close();
-                    }
-                }
             });
             if ui.add_enabled(self.document.as_ref().is_some_and(|d|!d.selected.is_empty()),egui::Button::new("Split")).clicked(){operation=Some("split");}
             ui.menu_button("Tools",|ui|{
@@ -1227,17 +1209,6 @@ impl Studio {
                     "split" => {
                         if let Err(e) = doc.split_selected() {
                             self.error = e.to_string();
-                        }
-                    }
-                    "trim_start" | "trim_end" => {
-                        if let Some(clip) = doc.selected_clip() {
-                            let left = op == "trim_start";
-                            let start = number(clip, "start", 0.);
-                            let edge = if left { start } else { start + model::clip_duration(clip) };
-                            if let Err(error) = doc.trim_selected(left, doc.position - edge) {
-                                self.error = error.to_string();
-                                return;
-                            }
                         }
                     }
                     "delete" => doc.delete_selected(),
@@ -1480,8 +1451,6 @@ impl Studio {
                 let mut changed = false;
                 let mut selected = None;
                 let mut drag = None;
-                let mut trim = None;
-                let mut preview_edge = None;
                 let mut track_changes=vec![];let mut begin_drag=false;
                 egui::ScrollArea::both().show(ui, |ui| {
                     let (ruler,r)=ui.allocate_exact_size(Vec2::new(label_width+width+8.,24.),Sense::click_and_drag());
@@ -1548,80 +1517,15 @@ impl Studio {
                                     egui::StrokeKind::Inside,
                                 );
                             }
-                            let handle_width = (clip_rect.width() / 3.).min(12.);
-                            let body = clip_rect.shrink2(Vec2::new(handle_width, 0.));
-                            ui.painter().with_clip_rect(body.intersect(ui.clip_rect())).text(
-                                body.left_center() + Vec2::new(3., 0.),
+                            ui.painter().text(
+                                clip_rect.left_center() + Vec2::new(7., 0.),
                                 egui::Align2::LEFT_CENTER,
                                 clip["name"].as_str().unwrap_or("Clip"),
                                 egui::FontId::proportional(12.),
                                 Color32::WHITE,
                             );
-                            // Keep trim handles in place during the gesture. The guide
-                            // follows the pointer and one undoable edit lands on release.
-                            let r = ui.interact(body, ui.id().with(cid), Sense::click_and_drag());
-                            let start = number(clip, "start", 0.);
-                            let length = model::clip_duration(clip);
-                            for (left_edge, x, label) in [
-                                (true, clip_rect.left(), "Trim start"),
-                                (false, clip_rect.right(), "Trim end"),
-                            ] {
-                                let handle = Rect::from_min_size(
-                                    Pos2::new(x - if left_edge { 0. } else { handle_width }, clip_rect.top()),
-                                    Vec2::new(handle_width, clip_rect.height()),
-                                );
-                                let edge = ui.interact(handle, ui.id().with((cid, left_edge)), Sense::drag())
-                                    .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal)
-                                    .on_hover_text(label);
-                                if edge.hovered() || edge.dragged() || is_selected {
-                                    let center = handle.center();
-                                    ui.painter().line_segment(
-                                        [center - Vec2::new(0., 5.), center + Vec2::new(0., 5.)],
-                                        Stroke::new(2_f32, Color32::from_rgb(194, 221, 214)),
-                                    );
-                                }
-                                if edge.drag_started_by(egui::PointerButton::Primary) {
-                                    selected = Some((cid.to_owned(), false));
-                                    self.trim_anchor = ui.input(|i| i.pointer.press_origin())
-                                        .map(|point| (point.x, px as f64));
-                                }
-                                let released = edge.drag_stopped_by(egui::PointerButton::Primary);
-                                let anchor = if edge.drag_stopped() {
-                                    self.trim_anchor.take()
-                                } else {
-                                    self.trim_anchor
-                                };
-                                if length > 0.04 && (edge.dragged_by(egui::PointerButton::Primary) || released)
-                                    && let Some((origin, scale)) = anchor
-                                    && let Some(point) = ui.input(|i| i.pointer.interact_pos())
-                                {
-                                    let edge_time = if left_edge { start } else { start + length };
-                                    let mut time = edge_time + (point.x - origin) as f64 / scale;
-                                    if self.timeline_snap {
-                                        let fps = number(&doc.model, "fps", 60.).max(1.);
-                                        time = (time * fps).round() / fps;
-                                    }
-                                    time = if left_edge {
-                                        time.clamp(start, start + length - 0.04)
-                                    } else {
-                                        time.clamp(start + 0.04, start + length)
-                                    };
-                                    if edge.dragged() {
-                                        let guide = bar.left() + time as f32 * px;
-                                        ui.painter().line_segment(
-                                            [Pos2::new(guide, bar.top()), Pos2::new(guide, bar.bottom())],
-                                            Stroke::new(2_f32, Color32::from_rgb(237, 226, 183)),
-                                        );
-                                        preview_edge = Some(if left_edge { time } else {
-                                            // Out points are exclusive. Preview the retained frame.
-                                            (time - 1. / number(&doc.model, "fps", 60.).max(1.)).max(start)
-                                        });
-                                    } else if (time - edge_time).abs() > 0.00001 {
-                                        trim = Some((left_edge, time - edge_time));
-                                        selected = Some((cid.to_owned(), false));
-                                    }
-                                }
-                            }
+                            let r =
+                                ui.interact(clip_rect, ui.id().with(cid), Sense::click_and_drag());
                             if r.double_clicked(){self.properties_open=true;}
                             if r.clicked() {
                                 selected = Some((cid.to_string(), ui.input(|i| i.modifiers.ctrl)));
@@ -1629,10 +1533,16 @@ impl Studio {
                             if r.drag_started() {
                                 begin_drag=true;
                                 selected = Some((cid.to_string(), false));
-                                self.drag_origin = Some(number(clip, "start", 0.));
+                                self.drag_origin =
+                                    Some(vec![(cid.into(), number(clip, "start", 0.))]);
                             }
-                            if let (Some(origin), Some(delta)) = (self.drag_origin, r.total_drag_delta()) {
-                                drag = Some((cid.to_string(), (origin + delta.x as f64 / px as f64).max(0.)));
+                            if r.dragged() {
+                                if let Some(origin) = &self.drag_origin {
+                                    drag = Some((
+                                        cid.to_string(),
+                                        (origin[0].1 + r.drag_delta().x as f64 / px as f64).max(0.),
+                                    ));
+                                }
                             }
                             if r.drag_stopped() {
                                 self.drag_origin = None;
@@ -1661,24 +1571,6 @@ impl Studio {
                     doc.selected.insert(id.clone());
                     doc.primary = Some(id);
                     self.annotation = None;
-                }
-                if let Some(time) = preview_edge
-                    && doc.position != time
-                {
-                    doc.position = time;
-                    self.playback = None;
-                    self.playback_base = None;
-                    self.frame_due.get_or_insert_with(Instant::now);
-                }
-                if let Some((left_edge, delta)) = trim {
-                    match doc.trim_selected(left_edge, delta) {
-                        Ok(()) => {
-                            doc.position = doc.position.min(model::duration(&doc.model));
-                            self.changed();
-                            return;
-                        }
-                        Err(error) => self.error = error.to_string(),
-                    }
                 }
                 if let Some((id, mut start)) = drag {
                     if self.timeline_snap{
@@ -1829,11 +1721,12 @@ impl Studio {
                 .show(ctx, |ui| {
                     let eligibility=self.document.as_ref().map(|doc|crate::fast_export::plan(&doc.project,&doc.model)).unwrap_or_else(||Err(anyhow::anyhow!("Open a recording first.")));
                     let can_copy=!self.batch_mode&&!self.export_audio&&eligibility.is_ok();
-                    ui.add_enabled(can_copy,egui::Checkbox::new(&mut self.export_fast,"Copy original video when possible"));
-                    if can_copy&&self.export_fast{ui.label("Compatible cuts and joins copy the original video. Other cuts use the render settings below.");}
+                    ui.add_enabled(can_copy,egui::Checkbox::new(&mut self.export_fast,"Quick export · copy original video"));
+                    if can_copy&&self.export_fast{ui.label("Copies video without re-encoding. Selected audio is mixed separately.");}
                     else if !self.batch_mode&&let Err(error)=&eligibility{ui.label(egui::RichText::new(format!("Render required: {error}")).small());}
+                    let render=!(can_copy&&self.export_fast);
                     ui.add_space(8.);
-                    ui.add_enabled_ui(!self.export_audio,|ui|{egui::Grid::new("export-options")
+                    ui.add_enabled_ui(render,|ui|{egui::Grid::new("export-options")
                         .spacing(Vec2::new(20., 12.))
                         .show(ui, |ui| {
                             ui.label("Format / encoder");

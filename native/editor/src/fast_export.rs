@@ -19,11 +19,10 @@ pub struct Input {
     pub seek: f64,
     pub length: f64,
     pub gain: f64,
-    source_duration: f64,
 }
 #[derive(Debug)]
 pub struct Plan {
-    pub video: Vec<Input>,
+    pub video: Input,
     pub audio: Vec<Input>,
     pub duration: f64,
 }
@@ -88,7 +87,7 @@ pub fn plan(project: &Value, model: &Value) -> Result<Plan> {
     {
         bail!("Captions and drawing/privacy effects require rendering.");
     }
-    let mut video = vec![];
+    let mut video = None;
     let mut audio = vec![];
     let mut end: f64 = 0.;
     for track in model["tracks"].as_array().context("No timeline tracks")? {
@@ -125,7 +124,6 @@ pub fn plan(project: &Value, model: &Value) -> Result<Plan> {
                 seek: n(c, "in", 0.),
                 length: n(c, "length", 0.),
                 gain: n(c, "gain", 1.),
-                source_duration: n(source, "media_duration", 0.),
             };
             if !input.start.is_finite()
                 || input.start < 0.
@@ -140,10 +138,17 @@ pub fn plan(project: &Value, model: &Value) -> Result<Plan> {
             }
             end = end.max(input.start + input.length);
             if isvideo {
-                if !input.source_duration.is_finite()
-                    || input.seek + input.length > input.source_duration + 0.00001
+                if video.is_some() {
+                    bail!("Compositing or joining video clips requires rendering.");
+                }
+                if source["media_duration"]
+                    .as_f64()
+                    .is_none_or(|d| !eq(d, input.length))
                 {
-                    bail!("The video range or source duration requires rendering.");
+                    bail!("A shortened video or missing source duration requires rendering.");
+                }
+                if !eq(input.start, 0.) || !eq(input.seek, 0.) {
+                    bail!("A nonzero video cut requires rendering for frame-accurate output.");
                 }
                 if !eq(n(c, "x", 0.), 0.)
                     || !eq(n(c, "y", 0.), 0.)
@@ -162,31 +167,24 @@ pub fn plan(project: &Value, model: &Value) -> Result<Plan> {
                 if !["mkv", "mp4", "mov", "webm", "ts", "m4v"].contains(&ext.as_str()) {
                     bail!("This source format requires rendering.");
                 }
-                video.push(input);
+                video = Some(input);
             } else {
                 audio.push(input);
             }
         }
     }
-    if video.is_empty() || video.len() > 64 {
-        bail!("Quick export needs between one and 64 video clips.");
+    let video = video.context("Select one unchanged video source for original-quality export.")?;
+    if !eq(crate::model::duration(model), video.length) {
+        bail!("Timeline length differs from the original video; rendering is required.");
     }
-    video.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let mut duration = 0.;
-    for clip in &video {
-        if !eq(clip.start, duration) {
-            bail!("Video gaps and overlaps require rendering.");
-        }
-        duration += clip.length;
-    }
-    if !eq(crate::model::duration(model), duration) || !eq(end, duration) {
-        bail!("Timeline length differs from the video sequence; rendering is required.");
+    if !eq(end, video.length) {
+        bail!("Audio extends beyond the video; rendering is required.");
     }
     if audio.len() > 64 {
         bail!("Too many audio clips for quick export.");
     }
     Ok(Plan {
-        duration,
+        duration: video.length,
         video,
         audio,
     })
@@ -206,7 +204,13 @@ fn media(root: &Path, file: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
+/// Validate container display metadata without decoding any video frames.
+fn inspect_source(
+    file: &Path,
+    model: &Value,
+    expected_duration: f64,
+    control: Arc<Control>,
+) -> Result<()> {
     use std::{
         io,
         os::fd::AsRawFd,
@@ -214,15 +218,7 @@ fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
         time::{Duration, Instant},
     };
     control.check()?;
-    let child = Command::new("ffprobe")
-        .args(["-v", "error", "-of", "json"])
-        .args(args)
-        .arg(file)
-        .process_group(0)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Source validation needs FFprobe.")?;
+    let mut child=Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_entries","stream=width,height,sample_aspect_ratio,duration:stream_tags=rotate:stream_side_data=rotation,displaymatrix:format=duration","-of","json"]).arg(file).process_group(0).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("Source validation needs FFprobe. Choose Render instead.")?;
     control.set_pid(child.id());
     struct Probe {
         child: std::process::Child,
@@ -282,34 +278,8 @@ fn probe(file: &Path, args: &[&str], control: Arc<Control>) -> Result<Value> {
     if !status.success() || bytes.len() > 16384 {
         bail!("Source metadata is unavailable. Choose Render instead.");
     }
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-fn inspect_source(
-    file: &Path,
-    model: &Value,
-    expected_duration: f64,
-    control: Arc<Control>,
-) -> Result<Value> {
-    let info = probe(
-        file,
-        &[
-            "-show_data_hash",
-            "sha256",
-            "-show_entries",
-            "stream=codec_type,codec_name,profile,level,width,height,pix_fmt,sample_aspect_ratio,field_order,color_range,color_space,color_transfer,color_primaries,chroma_location,has_b_frames,time_base,start_time,extradata_hash:stream_tags=rotate:stream_side_data=rotation,displaymatrix:format=duration",
-        ],
-        control,
-    )?;
-
-    let stream = info["streams"]
-        .as_array()
-        .and_then(|streams| {
-            streams
-                .iter()
-                .find(|stream| stream["codec_type"] == "video")
-        })
-        .context("Source has no video stream.")?;
+    let info: Value = serde_json::from_slice(&bytes)?;
+    let stream = &info["streams"][0];
     if !eq(n(stream, "width", -1.), n(model, "width", 0.))
         || !eq(n(stream, "height", -1.), n(model, "height", 0.))
     {
@@ -342,127 +312,7 @@ fn inspect_source(
     if !actual.is_finite() || (actual - expected_duration).abs() > 0.001 {
         bail!("Actual source duration differs from the complete clip. Choose Render instead.");
     }
-    Ok(info)
-}
-
-#[derive(Debug)]
-pub(crate) struct CopyUnavailable(anyhow::Error);
-
-impl std::fmt::Display for CopyUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for CopyUnavailable {}
-
-const CUT_TOLERANCE: f64 = 0.00051;
-
-fn cut_timestamp(file: &Path, time: f64, keyframe: bool, control: Arc<Control>) -> Result<f64> {
-    // Read from the demuxer's nearest seek point. Limit the amount of packet
-    // inspection so very long GOPs can fall back to the accurate renderer.
-    let interval = format!(
-        "{:.6}%+#{}",
-        time + CUT_TOLERANCE,
-        if keyframe { 1 } else { 120 }
-    );
-    let info = probe(
-        file,
-        &[
-            "-select_streams",
-            "v:0",
-            "-read_intervals",
-            &interval,
-            "-show_entries",
-            "packet=pts_time,dts_time,flags",
-        ],
-        control,
-    )?;
-    info["packets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|packet| {
-            let pts = packet["pts_time"].as_str()?.parse::<f64>().ok()?;
-            let dts = packet["dts_time"].as_str()?.parse::<f64>().ok()?;
-            let flags = packet["flags"].as_str()?;
-            ((pts - time).abs() <= CUT_TOLERANCE
-                && eq(pts, dts)
-                && !flags.contains('D')
-                && (!keyframe || flags.starts_with('K')))
-            .then_some(pts)
-        })
-        .context("The cut is not on a copyable video boundary.")
-}
-
-fn concat_input(
-    root: &Path,
-    model: &Value,
-    clips: &[Input],
-    control: &Arc<Control>,
-) -> Result<tempfile::NamedTempFile> {
-    use std::{collections::HashMap, io::Write};
-    let mut listing = tempfile::Builder::new().suffix(".ffconcat").tempfile()?;
-    writeln!(listing, "ffconcat version 1.0")?;
-    let mut inspected = HashMap::<&str, (PathBuf, Value)>::new();
-    let mut stream = None;
-
-    // Adapt the LosslessCut stream-copy concat workflow to Layer's video-only
-    // recording sources. Audio is assembled independently on the output clock.
-    for clip in clips {
-        let (file, info) = match inspected.entry(&clip.file) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let file = media(root, &clip.file)?;
-                let info = inspect_source(&file, model, clip.source_duration, control.clone())?;
-                entry.insert((file, info))
-            }
-        };
-        let current = &info["streams"][0];
-        if info["streams"]
-            .as_array()
-            .is_none_or(|streams| streams.len() != 1)
-            || current["has_b_frames"] != 0
-            || !matches!(
-                current["codec_name"].as_str(),
-                Some("h264" | "hevc" | "av1")
-            )
-            || current["extradata_hash"].as_str().is_none()
-            || !eq(
-                current["start_time"]
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(f64::NAN),
-                0.,
-            )
-        {
-            bail!(
-                "Joining and cutting require a zero-start video-only stream with no reordered frames."
-            );
-        }
-        if stream.as_ref().is_some_and(|first| first != current) {
-            bail!("Video streams use different settings.");
-        }
-        stream.get_or_insert_with(|| current.clone());
-        let file_name = file
-            .to_str()
-            .filter(|s| !s.contains(['\n', '\r']))
-            .context("This media path cannot be written to a concat list.")?;
-        let start = cut_timestamp(file, clip.seek, true, control.clone())?;
-        let end = clip.seek + clip.length;
-        writeln!(listing, "file 'file:{}'", file_name.replace('\'', "'\\''"))?;
-        writeln!(listing, "inpoint {start:.6}")?;
-        if !eq(end, clip.source_duration) {
-            let end = cut_timestamp(file, end, false, control.clone())?;
-            if end <= start {
-                bail!("The video range is shorter than one frame.");
-            }
-            writeln!(listing, "outpoint {end:.6}")?;
-        }
-        writeln!(listing, "duration {:.6}", clip.length)?;
-    }
-    listing.flush()?;
-    Ok(listing)
+    Ok(())
 }
 
 pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Result<Value> {
@@ -479,17 +329,8 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
     let model = request.get("model").unwrap_or(&project["studio"]);
     let plan = plan(&project, model)?;
     let root = path.parent().unwrap();
-    let first = &plan.video[0];
-    let video_file = media(root, &first.file)?;
-    let needs_concat =
-        plan.video.len() > 1 || !eq(first.seek, 0.) || !eq(first.length, first.source_duration);
-    let listing = if needs_concat {
-        Some(concat_input(root, model, &plan.video, &control).map_err(CopyUnavailable)?)
-    } else {
-        inspect_source(&video_file, model, plan.duration, control.clone())
-            .map_err(CopyUnavailable)?;
-        None
-    };
+    let video_file = media(root, &plan.video.file)?;
+    inspect_source(&video_file, model, plan.duration, control.clone())?;
     let destination = PathBuf::from(
         request["output"]
             .as_str()
@@ -519,23 +360,8 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
         .tempfile_in(&parent)?;
     let errors = tempfile::tempfile()?;
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-y"]);
-    if let Some(listing) = &listing {
-        cmd.args([
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-protocol_whitelist",
-            "file",
-            "-auto_convert",
-            "0",
-            "-i",
-        ])
-        .arg(listing.path());
-    } else {
-        cmd.arg("-i").arg(&video_file);
-    }
+    cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-y", "-i"])
+        .arg(&video_file);
     for input in &plan.audio {
         cmd.args([
             "-ss",
@@ -574,7 +400,7 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
         ]);
     }
     // Do not map container-attached audio: Layer audio tracks are independent and
-    // selected explicitly. Concat boundary checks run before the export starts.
+    // selected explicitly. Duration end uses packet boundaries, never -ss cuts.
     cmd.args([
         "-t",
         &format!("{:.7}", plan.duration),
@@ -630,8 +456,8 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
         use std::io::{Seek, SeekFrom};
         tail.seek(SeekFrom::End(-(tail.metadata()?.len().min(3500) as i64)))?;
         tail.read_to_string(&mut error)?;
-        return Err(
-            CopyUnavailable(anyhow::anyhow!("Original-quality export failed. {error}")).into(),
+        bail!(
+            "Original-quality export failed. Choose Render if the source codec is incompatible with the container. {error}"
         );
     }
     if temp.as_file().metadata()?.len() == 0 {
@@ -642,7 +468,7 @@ pub fn run(request: &Value, control: Arc<Control>, progress: impl Fn(f64)) -> Re
         .context("Destination already exists or cannot be created")?;
     progress(1.);
     Ok(
-        json!({"file":destination,"method":if needs_concat {"video_concat_copy"} else {"video_stream_copy"},"video_reencoded":false,"audio_mixed":!plan.audio.is_empty()}),
+        json!({"file":destination,"method":"video_stream_copy","video_reencoded":false,"audio_mixed":!plan.audio.is_empty()}),
     )
 }
 
@@ -713,92 +539,6 @@ mod tests {
                 .contains("Timeline length")
         );
     }
-    fn hashes(path: &Path) -> Vec<String> {
-        let r = Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_packets",
-                "-show_data_hash",
-                "sha256",
-                "-show_entries",
-                "packet=data_hash",
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(path)
-            .output()
-            .unwrap();
-        assert!(r.status.success());
-        String::from_utf8(r.stdout)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    #[test]
-    fn concat_keeps_the_selected_packets_in_timeline_order() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let filename = "video 'take'.mkv";
-        let source = dir.path().join(filename);
-        let status = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=640x360:r=25:d=2",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "1",
-                "-bf",
-                "0",
-                "-g",
-                "25",
-                "-x264-params",
-                "scenecut=0:open-gop=0",
-            ])
-            .arg(&source)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let (mut project, mut model) = fixture();
-        project["format"] = json!("katman");
-        project["version"] = json!(1);
-        project["sources"][0]["file"] = json!(filename);
-        model["fps"] = json!(25);
-        let template = model["tracks"][0]["clips"][0].clone();
-        let mut tail = template.clone();
-        tail["in"] = json!(1.);
-        tail["length"] = json!(1.);
-        let mut head = template;
-        head["start"] = json!(1.);
-        head["length"] = json!(0.48);
-        model["tracks"][0]["clips"] = json!([head, tail]);
-        let path = dir.path().join("project.katman");
-        fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
-        let output = dir.path().join("output.mp4");
-        let mut request = json!({"path":path,"model":model,"output":output});
-        let data = run(&request, Control::standalone(), |_| {}).unwrap();
-        assert_eq!(data["method"], "video_concat_copy");
-        let packets = hashes(&source);
-        assert_eq!(hashes(&output), [&packets[25..], &packets[..12]].concat());
-
-        let output = dir.path().join("non-keyframe.mp4");
-        request["output"] = json!(output);
-        request["model"]["tracks"][0]["clips"][1]["in"] = json!(0.96);
-        let error = run(&request, Control::standalone(), |_| {}).unwrap_err();
-        assert!(error.is::<CopyUnavailable>(), "{error:#}");
-        assert!(!output.exists());
-    }
     #[test]
     fn real_packet_copy_keeps_video_samples_and_mixes_audio() {
         if Command::new("ffmpeg").arg("-version").output().is_err() {
@@ -863,6 +603,31 @@ mod tests {
         let data = run(&request, Control::standalone(), |_| {}).unwrap();
         assert_eq!(data["video_reencoded"], false);
         assert_eq!(data["audio_mixed"], true);
+        fn hashes(path: &Path) -> Vec<String> {
+            let r = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_data_hash",
+                    "sha256",
+                    "-show_entries",
+                    "packet=data_hash",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(r.status.success());
+            String::from_utf8(r.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
         assert_eq!(hashes(&file), hashes(&dest));
         assert!(run(&request, Control::standalone(), |_| {}).is_err());
         let v: Value = serde_json::from_slice(
