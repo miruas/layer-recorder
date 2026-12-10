@@ -128,8 +128,18 @@ impl Jobs {
                     }
                 }
                 control.check()?;
-                if op=="export"&&request["options"]["fast"]==true{
-                    return crate::fast_export::run(&request,control.clone(),|value|{let _=tx.send(Event::Progress(id,value));});
+                if op == "export" && request["options"]["fast"] == true {
+                    match crate::fast_export::run(&request, control.clone(), |value| {
+                        let _ = tx.send(Event::Progress(id, value));
+                    }) {
+                        Ok(result) => return Ok(result),
+                        Err(error) if error.is::<crate::fast_export::CopyUnavailable>() => {
+                            control.check()?;
+                            request["options"]["fast"] = Value::Bool(false);
+                            let _ = tx.send(Event::Progress(id, 0.));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 let python = std::env::var("LAYER_PYTHON").unwrap_or_else(|_| "python3".into());
                 let python_path = std::env::join_paths(std::iter::once(root.clone()).chain(

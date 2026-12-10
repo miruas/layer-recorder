@@ -1,29 +1,30 @@
 # Quick original-video export
 
-Open **Export** and select **Quick export · copy original video** for an eligible
-recording. Video packets are remuxed by the native Rust export worker; no video
-decoder, compositor or encoder runs. Source resolution, frame rate, codec and
-encoded video quality remain unchanged. Selected audio clips keep their timing
-and gain and are mixed to 48 kHz AAC at 192 kbps, as in a normal video export.
-An audio mix is processing: this mode does not promise lossless audio.
+Drag a clip's left or right edge to shorten it and preview the cut while dragging.
+The **Edit** menu also offers **Trim start to playhead** and **Trim end to
+playhead**. Trim edits are undoable and preserve the source files.
 
-The mode currently requires one visible, unmodified video clip starting at zero,
-with no source in-point or tail trim, covering its known complete media duration.
-Its source dimensions must match the canvas. A bounded background FFprobe check verifies actual geometry, duration and display metadata; anamorphic or rotated inputs require rendering. Hidden video/audio tracks are
-excluded. Multiple screens, sequential video clips, resizing, color changes,
-blackouts, privacy effects, titles, captions, speed changes and fades require
-rendering. The dialog explains why the quick mode is unavailable and keeps normal
-export available. It never silently removes an effect to qualify for copying.
+In **Export**, **Copy original video when possible** tries packet-copy first.
+It preserves the original codec, frame rate, resolution and encoded video
+quality. Selected independent audio clips retain their timing and gain and are
+mixed to 48 kHz AAC at 192 kbps.
 
-Partial video cuts deliberately require rendering. Packet copying between
-keyframes may retain decoder preroll or extra tail frames. MP4 edit lists can
-preserve the first requested frame in compatible players, but that alone does
-not prove an exact entire cut. Choose normal rendering for precise boundaries.
+Quick export accepts a contiguous sequence of unmodified, canvas-sized video
+clips starting at zero. The native worker adapts the
+[LosslessCut stream-copy concat workflow](https://github.com/mifi/lossless-cut/blob/717376cfb3ba172e87a687ee8a29b2f3bd5cca4c/src/renderer/src/hooks/useFfmpegOperations.ts)
+to Layer's existing FFmpeg pipeline. FFprobe checks geometry, display metadata,
+codec configuration and cut boundaries before handing the ranges to FFmpeg.
+Cuts and joins currently require compatible H.264, HEVC or AV1 video-only
+sources with zero start timestamps and no reordered frames. An in-point must
+land on a seekable keyframe and an out-point on a frame boundary or the source
+end. A single complete video retains the direct remux path.
 
-MP4, MOV and MKV destinations are supported. The source video codec must be
-compatible with the chosen container; choose MKV or a normal rendered export if
-remuxing fails. New output filenames are required. Original media is not changed;
-outputs publish only after completion, and cancellation removes temporary media.
+The desktop export uses the selected render settings when the sources or cuts
+cannot be copied safely. Timeline gaps, overlaps, transforms, captions and
+effects also use the accurate renderer. MP4, MOV and MKV support packet-copy
+when the container accepts the source codec. Outputs publish only after
+completion. Cancellation removes temporary media and existing output files are
+protected.
 
 The headless command uses the same native worker without opening a window:
 
@@ -51,7 +52,12 @@ Static transform scales no longer evaluate animated dimensions on every frame;
 redundant final scale/pad operations are omitted only when proven equivalent.
 Generated-media regressions compare optimized and reference frames byte for byte.
 
-## Example measurement
+## Example measurements
+
+Joining two cuts into a three-second, 1920 × 1080, 60 FPS H.264 MP4 took a
+median of 0.206 seconds through packet-copy concat and 0.984 seconds through
+the default libx264 renderer across three generated-media runs without audio.
+Source generation was excluded.
 
 One generated-media run on Linux x86-64 used a three-second 1920 × 1080, 60 FPS
 H.264 video with two synthetic audio sources. Original-video copying plus AAC mix
