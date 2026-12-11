@@ -1,4 +1,4 @@
-include LICENSE UPSTREAM.md NOTICE.md README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md install.py run.sh
+include LICENSE UPSTREAM.md AGENTS.md NOTICE.md README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md install.py install.sh run.sh
 recursive-include katman *.py *.svg *.json
 recursive-include tests *.py
 recursive-include docs *.md

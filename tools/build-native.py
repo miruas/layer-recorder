@@ -69,9 +69,15 @@ def main():
     if args.component in ('recorder','editor'):
         crate=ROOT/'native'/args.component;binary='layer-recorderd' if args.component=='recorder' else 'layer-studio'
         if not shutil.which('cargo'):parser.error('Install Rust/Cargo to build the capture core.')
-        env=os.environ.copy();cargo_home=Path(env.get('CARGO_HOME',Path.home()/'.cargo'));env['RUSTFLAGS']=env.get('RUSTFLAGS','')+' --remap-path-prefix='+str(ROOT)+'=. --remap-path-prefix='+str(cargo_home)+'=/cargo'
+        env = os.environ.copy()
+        cargo_home = Path(env.get('CARGO_HOME', Path.home()/'.cargo'))
+        flags = env.get('CARGO_ENCODED_RUSTFLAGS')
+        rustflags = flags.split('\x1f') if flags else env.get('RUSTFLAGS', '').split()
+        rustflags += [f'--remap-path-prefix={ROOT}=.', f'--remap-path-prefix={cargo_home}=/cargo']
+        env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(rustflags)
         run('cargo','build','--locked','--release','--manifest-path',crate/'Cargo.toml',cwd=crate,env=env)
-        (ROOT/'bin').mkdir(exist_ok=True);shutil.copy2(crate/'target/release'/binary,ROOT/'bin'/binary);return
+        target = crate / Path(env.get('CARGO_TARGET_DIR', 'target'))
+        (ROOT/'bin').mkdir(exist_ok=True);shutil.copy2(target/'release'/binary,ROOT/'bin'/binary);return
     required=['git']+([] if args.prepare_only else ['cmake'] if args.component=='whisper' else ['meson','ninja'])
     missing=[tool for tool in required if not shutil.which(tool)]
     if missing:parser.error('Missing build tools: '+', '.join(missing))

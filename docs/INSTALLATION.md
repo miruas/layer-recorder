@@ -43,7 +43,7 @@ The recorder source is included as a real source fork. Build it with the command
 Native helper build dependencies include:
 
 ```sh
-sudo pacman -S --needed base-devel git meson ninja cmake pkgconf rust \
+sudo pacman -S --needed base-devel git meson ninja cmake clang pkgconf rust alsa-lib \
   wayland wayland-protocols libdrm libglvnd libpulse libx11 libxcomposite \
   libxfixes libxext libxi libxcursor libxrandr libxrender libxkbcommon \
   dbus pango freetype2 libdecor vulkan-headers libva libcap libxdamage
@@ -56,18 +56,13 @@ The relevant development libraries come with Arch packages. On other distributio
 ```sh
 git clone https://github.com/miruas/layer-recorder.git
 cd layer-recorder
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e . meson ninja
-python tools/build-native.py gpu-screen-recorder
-python tools/build-native.py recorder
-python tools/build-native.py layer-editor
-python install.py --profile auto --enable
+./install.sh
+~/.local/bin/layer ui
 ```
 
-An editable installation keeps the Python application and locally built helpers in the same checkout. The installer records the current Python interpreter in user-local launchers and the service. Keep the virtual environment and checkout in place; rerun installation after moving them.
+The first build downloads the pinned editor source and dependencies. The installer creates a `.venv` inside the checkout and records its interpreter in the terminal launcher, desktop menu entry and service. Keep the checkout and virtual environment in place. For desktop use, open **Layer** from the application menu.
 
-If using distribution Python packages instead, skip the virtual environment/pip application install and run the tools with that interpreter. Meson, Ninja and CMake must be on PATH.
+For updates, run `git pull --ff-only` followed by `./install.sh` from the same checkout. Save and stop active captures before updating so you can restart the service on the updated code. To use distribution Python packages instead, run `python3 install.py --build` with the installed runtime and build dependencies. Meson, Ninja and CMake must be on PATH.
 
 The installer creates `~/.local/bin/layer`, a compatible `katman` launcher, desktop/MIME entries and `katman.service`. It does not start recording unless you request service startup and enable replay. It does not overwrite an unrelated installation's launchers or rewrite your Hyprland settings.
 
@@ -104,7 +99,7 @@ Use `--profile nvidia`, `amd` or `intel` for a new configuration, or keep `auto`
 
 ## Automatic startup
 
-`python install.py --enable` enables the service under `graphical-session.target`. Set `auto_replay` to `true` in settings to begin buffering when it starts. `--start` starts an inactive service now and does not restart an active capture.
+`./install.sh --enable` enables the service under `graphical-session.target`. Set `auto_replay` to `true` in settings to begin buffering when it starts. `--start` starts an inactive service now and does not restart an active capture.
 
 The session must activate `graphical-session.target` and supply its Wayland/Hyprland environment to the user service manager. Depending on desktop startup, import these variables using the compositor/session's normal systemd integration. Do not import unrelated secrets into the service.
 
@@ -133,7 +128,7 @@ Use the actual name of your existing user GSR service. The local override points
 Save/stop recording and run `layer shutdown`, then:
 
 ```sh
-python install.py --uninstall
+./install.sh --uninstall
 ```
 
 Projects, preferences and caches are preserved. Remove manually added compositor include lines/bindings separately. Uninstall refuses unrelated files. If an overlay override was removed, restart GSR after saving/stopping its capture to return to its normal service command.

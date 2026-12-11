@@ -51,7 +51,10 @@ class UserInstallation(unittest.TestCase):
                     installer.main()
                 autostart = config/'autostart/layer-recorder.desktop'
                 startup = autostart.read_text()
-                self.assertIn('Exec="'+str(source/'run.sh')+'" autostart', startup)
+                command = 'Exec=env "LAYER_PYTHON='+sys.executable+'" "'+str(source/'run.sh')+'"'
+                self.assertIn(command+' autostart', startup)
+                desktop = (data/'applications/katman.desktop').read_text()
+                self.assertIn(command+' ui %f', desktop)
                 self.assertIn('Terminal=false', startup)
                 self.assertIn('NoDisplay=true', startup)
                 settings = config/'katman/settings.json'

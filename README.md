@@ -8,6 +8,21 @@ Layer supports NVIDIA NVENC and AMD/Intel VA-API paths. The Layer desktop hosts 
 
 [GSR features, Layer gaps and Hyprland separation](docs/GSR_COMPATIBILITY.md)
 
+## Install from GitHub
+
+On Arch or CachyOS, install the [system prerequisites](docs/INSTALLATION.md#arch--cachyos), then run:
+
+```sh
+git clone https://github.com/miruas/layer-recorder.git
+cd layer-recorder
+./install.sh
+~/.local/bin/layer ui
+```
+
+The first run builds the recorder and Concat editor from source. It installs a user-local launcher and adds **Layer** to your desktop application menu. Keep the checkout in place. To update, run `git pull --ff-only` and `./install.sh` again. Use `./install.sh --enable` to opt into service startup at graphical login.
+
+Other Linux distributions can use the [Flatpak installation guide](docs/FLATPAK.md). See [installation](docs/INSTALLATION.md) for capture permissions and troubleshooting.
+
 ## GPU support
 
 | GPU | Display capture | Virtual / permission-based capture | Export | Verification |
@@ -50,36 +65,6 @@ layer ui
 [Package installation and checksum verification](docs/INSTALLATION.md) · [Build from source](docs/BUILDING.md) · [Release history](https://github.com/miruas/layer-recorder/releases)
 
 The **Recording settings** button opens the bundled normal GSR replay settings. GSR owns codec, capture quality, frame rate, replay durations and shared shortcuts. The patched GSR global settings also provide **Open Layer editor**, default Meta+Alt+Z. Unrelated GSR preferences are preserved.
-
-## Source quick start
-
-For a distribution-independent build, follow the Flatpak guide. Native source builds need Python 3.12+, stable Rust, FFmpeg and GSR development libraries. PipeWire enables independent application roles; PulseAudio device capture is available without it. Capture helpers target current FFmpeg APIs; see [installation](docs/INSTALLATION.md) for exact dependencies and other distributions.
-
-```sh
-git clone https://github.com/miruas/layer-recorder.git
-cd layer-recorder
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e . meson ninja
-python tools/build-native.py gpu-screen-recorder
-python tools/build-native.py recorder
-python tools/build-native.py layer-editor
-python install.py --profile auto --enable
-```
-
-Add `~/.local/bin` to your session's PATH. Keep the checkout and virtual environment at their installed locations.
-
-```sh
-layer doctor
-layer ui
-layer replay
-layer save-1
-layer save-5
-```
-
-Saving before the ring fills includes the footage available since capture started. Saved clips go to `~/Videos/Layer` by default. No personal settings, recordings or speech models are distributed. Compiled installable packages are published as release assets; Git tracks source and documentation. The original public upstream color-space documentation figure is retained with a verified provenance hash.
-
-For AMD or Intel, choose `--profile amd` or `--profile intel` on a fresh install, or edit the existing configuration. Existing settings are never overwritten by reinstalling.
 
 ## Configuration
 
@@ -129,4 +114,4 @@ python tools/check-public-tree.py
 
 Hardware tests are opt-in. CI exercises Python versions, portable media tests, GPU profile validation, native settings and package builds. [Testing details and verification boundaries](docs/TESTING.md) distinguish real hardware checks from command-planning tests.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Licenses and upstream components](NOTICE.md)
+[Contributing](CONTRIBUTING.md) · [Agent instructions](AGENTS.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Licenses and upstream components](NOTICE.md)
