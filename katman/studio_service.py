@@ -26,13 +26,18 @@ def recordings():
             if path.stat().st_size > 32 * 1024 * 1024:
                 continue
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("format") != "katman" or data.get("version") != 1:
+            if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
                 continue
             seconds = max(0, int(data.get("recorded_duration", data["duration"])))
-            created = data.get("created", "")
+            created = data.get("created")
+            name = data.get("name")
             audio = sum(source["type"] == "audio" for source in data["sources"])
-            result.append({"path": str(path.absolute()), "name": data.get("name") or path.parent.name,
-                           "created": created, "details": f"{seconds // 60}:{seconds % 60:02d} · {audio} audio"})
+            result.append({
+                "path": str(path.absolute()),
+                "name": name if isinstance(name, str) and name else path.parent.name,
+                "created": created if isinstance(created, str) else "",
+                "details": f"{seconds // 60}:{seconds % 60:02d} · {audio} audio",
+            })
         except (OSError, KeyError, ValueError, TypeError):
             continue
     result.sort(key=lambda row: (row["created"], row["path"]), reverse=True)

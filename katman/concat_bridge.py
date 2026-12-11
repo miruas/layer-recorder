@@ -195,6 +195,14 @@ def project_files(path, project):
     return manifest, document
 
 
+def can_reopen(folder):
+    # Match the filenames accepted by Concat; its loader validates and recovers them.
+    return (
+        any((folder / name).is_file() for name in ("concat.json", "wolfcut.json"))
+        and any((folder / name).is_file() for name in ("project.concat", "project.concat.new"))
+    )
+
+
 def prepare(path):
     path, project = load_project(path)
     base = data_folder() / "concat-projects"
@@ -202,7 +210,7 @@ def prepare(path):
     key = hashlib.sha256(b"concat-project-v1\0" + os.fsencode(path)).hexdigest()[:20]
     target = base / key
     if target.is_dir():
-        if not (target / "project.concat").is_file():
+        if not can_reopen(target):
             raise ValueError(f"The Concat project is incomplete: {target}")
         return target
     manifest, document = project_files(path, project)
@@ -213,6 +221,6 @@ def prepare(path):
         try:
             temporary.rename(target)
         except OSError:
-            if not (target / "project.concat").is_file():
+            if not can_reopen(target):
                 raise
     return target

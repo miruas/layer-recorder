@@ -30,6 +30,46 @@ class LayerStudio(unittest.TestCase):
             self.assertEqual(result["rows"][0]["path"], str(recording))
             self.assertEqual(result["rows"][0]["details"], "1:00 · 2 audio")
 
+    def test_archive_keeps_other_recordings_when_optional_metadata_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            base = {
+                "format": "katman", "version": 1, "name": "Good",
+                "created": "2026-12-09T20:18:28", "duration": 60,
+                "sources": [{"type": "video"}],
+            }
+            inputs = {
+                "good": base,
+                "bad-timestamp": dict(base, created=None),
+                "bad-name": dict(base, name=42),
+            }
+            original = {}
+            for name, data in inputs.items():
+                path = folder / name / "project.katman"
+                path.parent.mkdir()
+                path.write_text(json.dumps(data), encoding="utf-8")
+                original[path] = path.read_bytes()
+            with patch.object(studio_service, "load_settings", return_value={"library": str(folder)}):
+                rows = studio_service.recordings()["rows"]
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(Path(rows[-1]["path"]).parent.name, "bad-timestamp")
+            self.assertEqual(rows[-1]["created"], "")
+            by_folder = {Path(row["path"]).parent.name: row for row in rows}
+            self.assertEqual(by_folder["bad-name"]["name"], "bad-name")
+            self.assertEqual(by_folder["good"]["name"], "Good")
+            self.assertEqual(by_folder["good"]["created"], base["created"])
+            for path, contents in original.items():
+                self.assertEqual(path.read_bytes(), contents)
+
+    def test_archive_skips_json_that_is_not_a_project_object(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "project.katman"
+            path.write_text("[]", encoding="utf-8")
+            with patch.object(studio_service, "load_settings", return_value={"library": str(folder)}):
+                self.assertEqual(studio_service.recordings()["rows"], [])
+            self.assertEqual(path.read_text(encoding="utf-8"), "[]")
+
     def test_normal_launcher_execs_only_the_integrated_editor(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

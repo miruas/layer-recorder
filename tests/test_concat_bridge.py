@@ -69,6 +69,36 @@ class ConcatBridge(unittest.TestCase):
         self.assertEqual(document.read_text(), "Already edited in Concat")
         self.assertEqual(self.path.read_bytes(), original)
 
+    def test_existing_document_without_manifest_is_rejected_without_reimport(self):
+        folder = prepare(self.path)
+        (folder / "concat.json").unlink()
+        document = folder / "project.concat"
+        original = document.read_bytes()
+        self.probe.reset_mock()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            prepare(self.path)
+        self.probe.assert_not_called()
+        self.assertEqual(document.read_bytes(), original)
+        self.assertEqual({file.name for file in folder.iterdir()}, {"project.concat"})
+
+    def test_pending_document_is_preserved_for_concat_recovery(self):
+        folder = prepare(self.path)
+        document = folder / "project.concat"
+        pending = folder / "project.concat.new"
+        document.rename(pending)
+        original = pending.read_bytes()
+        manifest = folder / "concat.json"
+        self.probe.reset_mock()
+        for name in ("concat.json", "wolfcut.json"):
+            with self.subTest(manifest=name):
+                current = folder / name
+                if current != manifest:
+                    manifest.rename(current)
+                self.assertEqual(prepare(self.path), folder)
+                self.assertFalse(document.exists())
+                self.assertEqual(pending.read_bytes(), original)
+        self.probe.assert_not_called()
+
     def test_rejects_untranslated_privacy_edits(self):
         self.project["sections"] = [{"start": 0, "end": 10, "enabled_ids": ["screen"],
                                      "blackout_ids": ["screen"]}]
