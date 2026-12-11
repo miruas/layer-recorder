@@ -28,7 +28,8 @@ def recordings():
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
                 continue
-            seconds = max(0, int(data.get("recorded_duration", data["duration"])))
+            duration = data.get("recorded_duration")
+            seconds = max(0, int(data["duration"] if duration is None else duration))
             created = data.get("created")
             name = data.get("name")
             audio = sum(source["type"] == "audio" for source in data["sources"])
@@ -38,7 +39,7 @@ def recordings():
                 "created": created if isinstance(created, str) else "",
                 "details": f"{seconds // 60}:{seconds % 60:02d} · {audio} audio",
             })
-        except (OSError, KeyError, ValueError, TypeError):
+        except (OSError, KeyError, ValueError, TypeError, OverflowError):
             continue
     result.sort(key=lambda row: (row["created"], row["path"]), reverse=True)
     return {"folder": str(library), "rows": result}

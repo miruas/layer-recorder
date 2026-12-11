@@ -1,3 +1,201 @@
+diff --git a/src/crates/concat-doc/src/commands/clips.rs b/src/crates/concat-doc/src/commands/clips.rs
+index 42cf490..f91ad84 100644
+--- a/src/crates/concat-doc/src/commands/clips.rs
++++ b/src/crates/concat-doc/src/commands/clips.rs
+@@ -334,6 +334,9 @@ impl Ed<'_> {
+                     return Ok(());
+                 }
+                 self.update(id, |item| item.len = len)?;
++                if change < TickDur::ZERO {
++                    self.trim_recording_audio(&item, item.start, end + change, TickDur::ZERO)?;
++                }
+                 if ripple {
+                     self.ripple(item.lane, end, change, true, &[id])?;
+                 }
+@@ -368,6 +371,10 @@ impl Ed<'_> {
+                         item.start += shift;
+                     }
+                 })?;
++                if shift > TickDur::ZERO {
++                    let slide = if ripple { -shift } else { TickDur::ZERO };
++                    self.trim_recording_audio(&item, item.start + shift, end, slide)?;
++                }
+                 if ripple {
+                     self.ripple(item.lane, end, -shift, true, &[id])?;
+                 }
+@@ -376,6 +383,98 @@ impl Ed<'_> {
+         Ok(())
+     }
+ 
++    /// Shrink the separately recorded audio within the same capture section.
++    /// The project's Linkage switch still lets each track be edited independently.
++    fn trim_recording_audio(
++        &mut self,
++        anchor: &Item,
++        start: Tick,
++        end: Tick,
++        slide: TickDur,
++    ) -> Result<(), CommandError> {
++        let field = |item: &Item, key| {
++            item.residual
++                .fields
++                .iter()
++                .find(|(name, _)| name == key)
++                .map(|(_, value)| value.clone())
++        };
++        if !field(anchor, "layer_capture_anchor").is_some_and(|raw| raw.0 == "true") {
++            return Ok(());
++        }
++        let sequence = self.sequence_of(anchor.lane)?;
++        if !self
++            .d
++            .sequences
++            .get(sequence)
++            .is_some_and(|value| value.linkage)
++        {
++            return Ok(());
++        }
++        let Some(group) = field(anchor, "layer_capture_group") else {
++            return Ok(());
++        };
++        // A split or duplicate gives the capture more than one picture to
++        // follow. Keep the audio independently editable in that case.
++        let anchors = self.d.items.iter().filter(|(_, item)| {
++            self.d
++                .lanes
++                .get(item.lane)
++                .is_some_and(|lane| lane.sequence == sequence)
++                && field(item, "layer_capture_anchor").is_some()
++                && field(item, "layer_capture_group").as_ref() == Some(&group)
++        });
++        if anchors.take(2).count() != 1 {
++            return Ok(());
++        }
++        let old_end = anchor.start + anchor.len;
++        let tracks: Vec<_> = self
++            .d
++            .items
++            .iter()
++            .filter_map(|(id, item)| {
++                if item.lane == anchor.lane
++                    || item.start >= old_end
++                    || item.start + item.len <= anchor.start
++                    || self.d.lanes.get(item.lane)?.sequence != sequence
++                    || field(item, "layer_capture_group").as_ref() != Some(&group)
++                    || field(item, "layer_capture_anchor").is_some()
++                {
++                    return None;
++                }
++                let Content::Media(cut) = &item.content else {
++                    return None;
++                };
++                if self.d.media.get(cut.media)?.kind != MediaKind::Audio {
++                    return None;
++                }
++                Some((id, item.clone()))
++            })
++            .collect();
++        for (id, item) in tracks {
++            let kept_start = if start > anchor.start {
++                item.start.max(start)
++            } else {
++                item.start
++            };
++            let kept_end = if end < old_end {
++                (item.start + item.len).min(end)
++            } else {
++                item.start + item.len
++            };
++            if let Some(len) = (kept_end - kept_start).to_len() {
++                self.update(id, |audio| {
++                    audio.start = kept_start + slide;
++                    audio.offset += kept_start - item.start;
++                    audio.len = len;
++                })?;
++            } else {
++                self.take_out(id)?;
++            }
++        }
++        Ok(())
++    }
++
+     /// Cuts one item in two at a timeline tick strictly inside it, and
+     /// gives the tail's id.
+     pub(crate) fn split_one(
+diff --git a/src/crates/concat-doc/tests/commands.rs b/src/crates/concat-doc/tests/commands.rs
+index c8fb9cb..3815f38 100644
+--- a/src/crates/concat-doc/tests/commands.rs
++++ b/src/crates/concat-doc/tests/commands.rs
+@@ -934,6 +934,69 @@ fn moves_onto_a_new_lane() {
+     assert_eq!(h.current().revision(), rev, "nothing lands: no lane");
+ }
+ 
++#[test]
++fn layer_capture_trims_separate_audio_and_preserves_its_sync() {
++    use serde_json::json;
++
++    for (edge, delta, ripple, linked, audio_start, audio_offset, audio_len) in [
++        (Edge::Tail, -2.0, false, true, 1.0, 0.0, 7.0),
++        (Edge::Head, 2.0, false, true, 2.0, 1.0, 8.0),
++        (Edge::Head, 2.0, true, true, 0.0, 1.0, 8.0),
++        (Edge::Tail, -2.0, false, false, 1.0, 0.0, 9.0),
++    ] {
++        let tick = |seconds: u64| seconds * TICKS_PER_SECOND as u64;
++        let raw = json!({
++            "concat-project": 1,
++            "mint": { "0": 9 },
++            "view": { "showing": "tl1", "tabs": ["tl1"] },
++            "sequences": { "tl1": { "name": "Capture", "linkage": linked,
++                "frame": { "width": 1920, "height": 1080, "rate": { "num": 60, "den": 1 } } } },
++            "media": {
++                "m1": { "kind": "video", "name": "Screen", "path": "screen.mkv", "length": tick(10) },
++                "m2": { "kind": "audio", "name": "Mic", "path": "mic.mkv", "length": tick(9) }
++            },
++            "lanes": {
++                "t1": { "sequence": "tl1", "order": "a" },
++                "t2": { "sequence": "tl1", "order": "b" }
++            },
++            "items": {
++                "c1": { "lane": "t1", "start": 0, "len": tick(10), "name": "Screen",
++                    "content": { "media": { "media": "m1" } },
++                    "layer_capture_group": 1, "layer_capture_anchor": true },
++                "c2": { "lane": "t2", "start": tick(1), "len": tick(9), "name": "Mic",
++                    "content": { "media": { "media": "m2" } }, "layer_capture_group": 1 }
++            }
++        });
++        let opened = concat_doc::file::read(raw.to_string().as_bytes()).unwrap();
++        let mut history = History::new(opened.document, Budget::default());
++        let video = m(&history)
++            .items
++            .iter()
++            .find(|(_, item)| item.name == "Screen")
++            .unwrap()
++            .0;
++        let audio = m(&history)
++            .items
++            .iter()
++            .find(|(_, item)| item.name == "Mic")
++            .unwrap()
++            .0;
++        exec(
++            &mut history,
++            Command::TrimClip {
++                item: video,
++                edge,
++                delta: dur(delta),
++                ripple,
++            },
++        );
++        let audio = item(&history, audio);
++        assert_eq!(audio.start, secs(audio_start));
++        assert_eq!(audio.offset, secs(audio_offset));
++        assert_eq!(audio.len, len(audio_len));
++    }
++}
++
+ #[test]
+ fn a_tail_trim_with_ripple_closes_up() {
+     let mut h = project();
 diff --git a/src/crates/concat-host/src/dirs.rs b/src/crates/concat-host/src/dirs.rs
 index 17ab10f..cbf26ee 100644
 --- a/src/crates/concat-host/src/dirs.rs
@@ -27,10 +225,10 @@ index 17ab10f..cbf26ee 100644
      }
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..03893a4
+index 0000000..aa360f3
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,314 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -121,8 +319,11 @@ index 0000000..03893a4
 +    app.on_layer_open(|path| open(PathBuf::from(path.as_str())));
 +    app.on_layer_pick(|| {
 +        crate::host::pick_files_then(
-+            "Open Layer recording".to_owned(),
-+            Some(("Layer recording".to_owned(), &["katman"])),
++            "Open recording or project".to_owned(),
++            Some((
++                "Layer and Concat projects".to_owned(),
++                &["katman", "concat", "json", "new"],
++            )),
 +            |_, _, _, files| {
 +                if let Some(path) = files.into_iter().next() {
 +                    open(path);
@@ -233,6 +434,32 @@ index 0000000..03893a4
 +    app.set_layer_recordings(ModelRc::new(VecModel::from(rows)));
 +}
 +
++pub fn open_dropped_project(paths: &[PathBuf]) -> bool {
++    if !enabled() {
++        return false;
++    }
++    let [path] = paths else {
++        return false;
++    };
++    let name = path.file_name().and_then(|name| name.to_str());
++    if path
++        .extension()
++        .is_some_and(|extension| extension == "katman")
++        || matches!(
++            name,
++            Some("concat.json" | "wolfcut.json" | "project.concat" | "project.concat.new")
++        )
++        || (path.is_dir()
++            && ["project.katman", "concat.json", "wolfcut.json"]
++                .iter()
++                .any(|name| path.join(name).is_file()))
++    {
++        open(path.clone());
++        return true;
++    }
++    false
++}
++
 +fn open(path: PathBuf) {
 +    Shell::with(|_, app| {
 +        if app.get_layer_busy() {
@@ -317,7 +544,7 @@ index 0000000..03893a4
 +    Ok(serde_json::from_slice(&output.stdout)?)
 +}
 diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
-index c2ffdef..88aa945 100644
+index c2ffdef..5dd7cd5 100644
 --- a/src/crates/concat/src/lib.rs
 +++ b/src/crates/concat/src/lib.rs
 @@ -42,6 +42,7 @@ mod grading;
@@ -340,7 +567,18 @@ index c2ffdef..88aa945 100644
      // The interface scale: a percent of the display's own, applied once
      // the window is up and kept through moves between monitors; see
      // `platform::apply_ui_scale`. https://github.com/jub0t/Concat/issues/320
-@@ -2999,6 +3005,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -343,6 +349,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+     // same "no project open yet" no-op that a picked one does.
+     let gpu = platform::select_backend(
+         |paths| {
++            #[cfg(target_os = "linux")]
++            if layer::open_dropped_project(&paths) {
++                return;
++            }
+             Shell::with(|shell, app| {
+                 {
+                     let mut studio = shell.studio.borrow_mut();
+@@ -2999,6 +3009,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
          }
      });
  
@@ -435,7 +673,7 @@ index 0276ce8..a835286 100644
                  recents: root.recents;
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..ce54d39
+index 0000000..e3ea3a6
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
 @@ -0,0 +1,92 @@
@@ -483,7 +721,7 @@ index 0000000..ce54d39
 +        }
 +        HorizontalLayout {
 +            spacing: 8px;
-+            Button { text: "Open recording…"; enabled: !root.busy; clicked => { root.pick-recording(); } }
++            Button { text: "Open project…"; enabled: !root.busy; clicked => { root.pick-recording(); } }
 +            Button { text: "Library folder…"; enabled: !root.busy; clicked => { root.pick-folder(); } }
 +            Button { text: "Refresh"; enabled: !root.busy; clicked => { root.refresh(); } }
 +            Text {

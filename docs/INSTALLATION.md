@@ -81,6 +81,12 @@ libraries (7+), Clang, CMake, a C++ compiler, ALSA, Fontconfig and FreeType
 development files. Rust and upstream native dependencies are downloaded at
 build time.
 
+Layer opens both `.katman` recordings and saved Concat projects in the same
+window. Imported capture tracks keep their individual audio levels and timing.
+With Concat’s Linkage control enabled, shortening the main capture clip also
+shortens the audio from that capture section. Turn Linkage off to edit those
+clips independently. Saved Concat edits from earlier builds are preserved.
+
 The built-in legacy editor can still be built with `python tools/build-native.py
 editor` for recordings with older Layer-only effects. From the Flatpak, launch it with
 `flatpak run io.github.miruas.Layer ui --legacy-editor`.

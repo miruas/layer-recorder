@@ -52,6 +52,9 @@ class ConcatBridge(unittest.TestCase):
         items = {item["name"]: item for item in movie["items"].values()}
         self.assertEqual(len(movie["lanes"]), 2)
         self.assertEqual(len(items), 2)
+        self.assertTrue(items["Screen"]["layer_capture_anchor"])
+        self.assertEqual(items["Microphone"]["layer_capture_group"],
+                         items["Screen"]["layer_capture_group"])
         self.assertEqual(items["Screen"]["len"], 10 * TICKS_PER_SECOND)
         self.assertEqual(items["Microphone"]["len"] + items["Microphone"]["start"], 10 * TICKS_PER_SECOND)
         self.assertEqual(items["Screen"]["content"]["media"]["time"]["linear"]["src_in"],
@@ -68,6 +71,30 @@ class ConcatBridge(unittest.TestCase):
         self.probe.assert_not_called()
         self.assertEqual(document.read_text(), "Already edited in Concat")
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_import_keeps_hdr_and_source_gain_in_explicit_sections(self):
+        self.project["sections"] = [{"start": 0, "end": 10, "enabled_ids": ["screen", "mic"]}]
+        self.path.write_text(json.dumps(self.project))
+
+        def hdr_probe(path):
+            result = self.probe_media(path)
+            if path.name == "screen.mkv":
+                result["streams"][0]["color_transfer"] = "smpte2084"
+            return result
+
+        self.probe.side_effect = hdr_probe
+        folder = prepare(self.path)
+        document = json.loads((folder / "project.concat").read_text())
+        self.assertEqual(document["sequences"]["tl1"]["frame"]["color"], "pq")
+        audio = next(item for item in document["items"].values() if item["name"] == "Microphone")
+        self.assertEqual(audio["sound"]["volume"], 0.7)
+
+    def test_reopen_native_project_folder_or_file_without_loading_media(self):
+        folder = prepare(self.path)
+        self.probe.reset_mock()
+        for native_path in (folder, folder / "concat.json", folder / "project.concat"):
+            self.assertEqual(prepare(native_path), folder)
+        self.probe.assert_not_called()
 
     def test_existing_document_without_manifest_is_rejected_without_reimport(self):
         folder = prepare(self.path)

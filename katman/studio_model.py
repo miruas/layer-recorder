@@ -131,7 +131,7 @@ def split_clip(model,id,position):
     index=track['clips'].index(clip);track['clips'][index:index+1]=[first,second];return second['id']
 
 
-def from_project(project):
+def from_project(project, *, group_recording=False):
     if project.get('studio'):return copy.deepcopy(project['studio'])
     from .export import sections_for
     from .editing import scene_layout,crop_geometry
@@ -144,7 +144,11 @@ def from_project(project):
     tracks=[{'id':uid(),'source_id':s['id'],'name':s['name'],'kind':s['type'],'mute':False,'visible':True,'clips':[]} for s in project['sources']]
     model={'version':1,'width':width,'height':height,'fps':int(project.get('fps',60)),'tracks':tracks,'annotations':[],'subtitles':[],'subtitle_style':{'font':'Noto Sans','size':max(20,round(height*.045)),'color':'#ffffff'},'snap':True}
     offset=0
-    for sec,(w,h) in zip(sections,sizes):
+    for group,(sec,(w,h)) in enumerate(zip(sections,sizes), 1):
+        anchor = None
+        if group_recording:
+            anchor = next((source["id"] for source in project["sources"]
+                           if source["type"] == "video" and source["id"] in sec["enabled_ids"]), None)
         speed=sec.get('speed',1);span=sec['end']-sec['start'];_,_,rects=scene_layout([s for s in project['sources'] if s['type']=='video' and s['id'] in sec['enabled_ids']],sec)
         cw,ch,_=scene_layout([s for s in project['sources'] if s['type']=='video' and s['id'] in sec['enabled_ids']],sec);cx,cy,_,_=crop_geometry(cw,ch,sec)
         for track in tracks:
@@ -153,7 +157,11 @@ def from_project(project):
             source=sources[id];delay=max(0,source.get('timeline_start',0)-sec['start']);local=max(0,sec['start']-source.get('timeline_start',0)+source.get('trim_in',0))
             length=min(span-delay,max(0,source.get('media_duration',span)-local))
             if length<=.001:continue
-            clip={'id':uid(),'source_id':id,'name':source['name'],'start':offset+delay/speed,'in':local,'length':length,'duration':length/speed,'speed':speed,'gain':sec.get('gains',{}).get(id,1),'keys':{}}
+            clip={'id':uid(),'source_id':id,'name':source['name'],'start':offset+delay/speed,'in':local,'length':length,'duration':length/speed,'speed':speed,'gain':sec.get('gains',{}).get(id,source.get('gain',1)),'keys':{}}
+            if anchor and (id == anchor or source["type"] == "audio"):
+                clip["layer_capture_group"] = group
+                if id == anchor:
+                    clip["layer_capture_anchor"] = True
             if source['type']=='video':
                 x,y,sw,sh=rects[id];clip.update(x=x-cx+(width-w)/2,y=y-cy+(height-h)/2,w=sw,h=sh,opacity=1,rotation=0,blackout=id in sec.get('blackout_ids',[]))
             track['clips'].append(clip)

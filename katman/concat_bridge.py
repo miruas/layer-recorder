@@ -122,16 +122,32 @@ def order_key(index):
 
 def project_files(path, project):
     """Translate the recording arrangement, referencing the original media."""
-    model = from_project(project)
+    model = from_project(project, group_recording=True)
     validate(model, project)
     check_edits(model)
-    name = project.get("name") or path.parent.name
+    name = project.get("name")
+    if not isinstance(name, str) or not name.strip():
+        name = path.parent.name
     frame = {"width": int(model["width"]), "height": int(model["height"]), "rate": rate(model["fps"])}
     media, lanes, items = {}, {}, {}
+    # The old Layer editor saved clips separately, including any capture delay.
+    # Its simple one-video arrangement still has an unambiguous audio anchor.
+    video_clips = [clip for track in model["tracks"] if track["kind"] == "video"
+                   for clip in track["clips"]]
+    if project.get("studio") and len(video_clips) == 1:
+        video_clips[0].update(layer_capture_group=1, layer_capture_anchor=True)
+        for track in model["tracks"]:
+            if track["kind"] == "audio":
+                for clip in track["clips"]:
+                    clip["layer_capture_group"] = 1
     source_ids = {}
     sources = {source["id"]: source for source in project["sources"]}
     counter = 1
-    for track in model["tracks"]:
+    tracks = model["tracks"]
+    if not project.get("studio"):
+        # Concat treats the bottom lane as the main lane when linkage ripples.
+        tracks = sorted(tracks, key=lambda track: track["kind"] != "video")
+    for track in tracks:
         # Layer allows overlaps within a track. Concat keeps those clips on
         # separate lanes so none is dropped by its document validation.
         occupied = []
@@ -178,12 +194,19 @@ def project_files(path, project):
                     "fade_in": ticks(clip.get("fade_in", 0)), "fade_out": ticks(clip.get("fade_out", 0)),
                 },
             }
+            if "layer_capture_group" in clip:
+                item["layer_capture_group"] = clip["layer_capture_group"]
+            if clip.get("layer_capture_anchor"):
+                item["layer_capture_anchor"] = True
             if kind == "video":
                 item["picture"] = picture(clip, asset, frame)
                 if clip.get("mute"):
                     item["picture"]["opacity"] = 0
             items[f"c{counter}"] = item
 
+    capture_color = next((asset["color"] for asset in media.values() if "color" in asset), None)
+    if capture_color:
+        frame["color"] = capture_color
     manifest = {"concat": CONCAT_VERSION, "name": name, "video": {
         "width": frame["width"], "height": frame["height"],
         "rateNum": frame["rate"]["num"], "rateDen": frame["rate"]["den"],
@@ -204,6 +227,13 @@ def can_reopen(folder):
 
 
 def prepare(path):
+    path = Path(path).expanduser().resolve()
+    folder = path if path.is_dir() else path.parent
+    concat_files = {"concat.json", "wolfcut.json", "project.concat", "project.concat.new"}
+    if path.name in concat_files or (path.is_dir() and can_reopen(folder)):
+        if not can_reopen(folder):
+            raise ValueError(f"The Concat project is incomplete: {folder}")
+        return folder
     path, project = load_project(path)
     base = data_folder() / "concat-projects"
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
