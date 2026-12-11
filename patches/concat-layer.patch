@@ -1222,15 +1222,15 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..d1eb707
+index 0000000..5273ddd
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,411 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
 +
-+use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
 +use std::fs::{self, File, OpenOptions};
 +use std::io::{BufRead, BufReader, Write};
 +use std::os::fd::AsRawFd;
@@ -1238,16 +1238,18 @@ index 0000000..d1eb707
 +use std::os::unix::net::{UnixListener, UnixStream};
 +use std::path::{Path, PathBuf};
 +use std::process::Command;
++use std::sync::mpsc;
 +use std::time::Duration;
 +
 +use serde::Deserialize;
-+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor};
++use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor};
 +
 +use crate::host::Shell;
 +use crate::ui::{App, LayerRecording};
 +
 +thread_local! {
 +    static PENDING_OPEN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
++    static LIBRARY_GENERATION: Cell<u64> = const { Cell::new(0) };
 +}
 +
 +pub fn enabled() -> bool {
@@ -1312,6 +1314,7 @@ index 0000000..d1eb707
 +        return;
 +    };
 +    app.set_layer_mode(true);
++    connect_covers(app);
 +    app.on_layer_refresh(refresh);
 +    app.on_layer_open(|path| open(PathBuf::from(path.as_str())));
 +    app.on_layer_pick(|| {
@@ -1398,6 +1401,87 @@ index 0000000..d1eb707
 +    }
 +}
 +
++fn connect_covers(app: &App) {
++    let preference = concat_host::AppDirs::locate()
++        .ok()
++        .map(|dirs| dirs.config.join("archive-view"));
++    let saved = preference.as_ref().and_then(|path| fs::read_to_string(path).ok());
++    app.set_layer_show_covers(saved.as_deref() == Some("covers\n"));
++    let weak = app.as_weak();
++    app.on_layer_set_covers(move |show| {
++        let Some(app) = weak.upgrade() else { return };
++        app.set_layer_show_covers(show);
++        if !show {
++            app.invoke_layer_request_covers(0, 0);
++        }
++        if let Some(path) = &preference {
++            let result = (|| -> std::io::Result<()> {
++                if let Some(parent) = path.parent() {
++                    fs::create_dir_all(parent)?;
++                }
++                let temporary = path.with_extension("tmp");
++                fs::write(&temporary, if show { "covers\n" } else { "compact\n" })?;
++                fs::rename(temporary, path)
++            })();
++            if let Err(error) = result {
++                log::warn!("Could not save the Layer archive view: {error}");
++            }
++        }
++    });
++
++    type CoverBatch = (u64, Vec<(usize, PathBuf)>);
++    let (sender, receiver) = mpsc::channel::<CoverBatch>();
++    let last_request = Cell::new(None);
++    let weak = app.as_weak();
++    app.on_layer_request_covers(move |first, count| {
++        let Some(app) = weak.upgrade() else { return };
++        let model = app.get_layer_recordings();
++        let first = first.max(0) as usize;
++        let end = (first + count.clamp(0, 32) as usize).min(model.row_count());
++        let request = (LIBRARY_GENERATION.get(), first, end);
++        if last_request.replace(Some(request)) == Some(request) {
++            return;
++        }
++        let rows = (first..end)
++            .filter_map(|index| {
++                let row = model.row_data(index)?;
++                (!row.cover_loaded).then(|| (index, PathBuf::from(row.path.as_str())))
++            })
++            .collect();
++        let _ = sender.send((request.0, rows));
++    });
++
++    let weak = app.as_weak();
++    std::thread::spawn(move || {
++        while let Ok((mut generation, rows)) = receiver.recv() {
++            let mut pending = rows.into_iter();
++            loop {
++                // Scrolling replaces the queue between frames. Only one decoder
++                // runs at a time, and stale rows never update a refreshed archive.
++                if let Some((latest, rows)) = receiver.try_iter().last() {
++                    generation = latest;
++                    pending = rows.into_iter();
++                }
++                let Some((index, project)) = pending.next() else { break };
++                let cover = call::<Option<PathBuf>>("cover", Some(project)).ok().flatten();
++                let _ = weak.upgrade_in_event_loop(move |app| {
++                    if generation != LIBRARY_GENERATION.get() {
++                        return;
++                    }
++                    let model = app.get_layer_recordings();
++                    if let Some(mut row) = model.row_data(index) {
++                        row.cover = cover
++                            .and_then(|path| Image::load_from_path(&path).ok())
++                            .unwrap_or_default();
++                        row.cover_loaded = true;
++                        model.set_row_data(index, row);
++                    }
++                });
++            }
++        }
++    });
++}
++
 +#[derive(Deserialize)]
 +struct Library {
 +    folder: String,
@@ -1428,6 +1512,7 @@ index 0000000..d1eb707
 +}
 +
 +fn publish_library(app: App, library: Library) {
++    LIBRARY_GENERATION.set(LIBRARY_GENERATION.get() + 1);
 +    app.set_layer_folder(library.folder.into());
 +    let rows = library
 +        .rows
@@ -1437,6 +1522,7 @@ index 0000000..d1eb707
 +            name: row.name.into(),
 +            details: row.details.into(),
 +            created: recording_date(&row.created).into(),
++            ..Default::default()
 +        })
 +        .collect::<Vec<_>>();
 +    app.set_layer_recordings(ModelRc::new(VecModel::from(rows)));
@@ -1675,7 +1761,7 @@ index c8c547e..647772b 100644
  }
  
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..3fe5721 100644
+index 0276ce8..7ca87a3 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,7 @@ import {
@@ -1695,7 +1781,7 @@ index 0276ce8..3fe5721 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +196,18 @@ export {
+@@ -193,7 +196,21 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -1706,16 +1792,19 @@ index 0276ce8..3fe5721 100644
 +    in property <string> layer-folder;
 +    in property <string> layer-status;
 +    in property <bool> layer-busy;
++    in property <bool> layer-show-covers;
 +    callback layer-open(string);
 +    callback layer-pick();
 +    callback layer-pick-folder();
 +    callback layer-refresh();
 +    callback layer-archive();
 +    callback layer-capture(string);
++    callback layer-set-covers(bool);
++    callback layer-request-covers(int, int);
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -381,6 +395,7 @@ export component App inherits Window {
+@@ -381,6 +398,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -1723,7 +1812,7 @@ index 0276ce8..3fe5721 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -716,6 +731,8 @@ export component App inherits Window {
+@@ -716,6 +734,8 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -1732,7 +1821,7 @@ index 0276ce8..3fe5721 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +766,19 @@ export component App inherits Window {
+@@ -749,7 +769,22 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -1743,17 +1832,20 @@ index 0276ce8..3fe5721 100644
 +                folder: root.layer-folder;
 +                busy: root.layer-busy;
 +                status: root.layer-status;
++                show-covers: root.layer-show-covers;
 +                open-recording(path) => { root.layer-open(path); }
 +                pick-recording => { root.layer-pick(); }
 +                pick-folder => { root.layer-pick-folder(); }
 +                refresh => { root.layer-refresh(); }
 +                capture(action) => { root.layer-capture(action); }
++                set-covers(value) => { root.layer-set-covers(value); }
++                request-covers(first, count) => { root.layer-request-covers(first, count); }
 +            }
 +            if root.on-start && !root.layer-mode: StartScreen {
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -924,6 +953,8 @@ export component App inherits Window {
+@@ -924,6 +959,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -1819,13 +1911,13 @@ index 3581419..97a1e10 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..d7544d6
+index 0000000..04d9f17
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,225 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
-+import { Button as KeyboardButton, ScrollView } from "std-widgets.slint";
++import { Button as KeyboardButton, ComboBox, ScrollView } from "std-widgets.slint";
 +import { Theme } from "theme/theme.slint";
 +import { Glyph, Icon } from "icons.slint";
 +import { Button } from "primitives/modal.slint";
@@ -1835,6 +1927,8 @@ index 0000000..d7544d6
 +    name: string,
 +    created: string,
 +    details: string,
++    cover: image,
++    cover-loaded: bool,
 +}
 +
 +export component LayerArchive inherits Rectangle {
@@ -1842,11 +1936,27 @@ index 0000000..d7544d6
 +    in property <string> folder;
 +    in property <string> status;
 +    in property <bool> busy;
++    in property <bool> show-covers;
++    private property <length> cover-row-height: 77px;
++    private property <length> row-gap: 5px;
 +    callback open-recording(string);
 +    callback pick-recording();
 +    callback pick-folder();
 +    callback refresh();
 +    callback capture(string);
++    callback set-covers(bool);
++    callback request-covers(int, int);
++
++    Timer {
++        running: root.show-covers && root.recordings.length > 0;
++        interval: 150ms;
++        triggered => {
++            let pitch = root.cover-row-height + root.row-gap;
++            let first = Math.max(0, Math.floor(-scroll.content-y / pitch));
++            let count = Math.ceil(scroll.visible-height / pitch) + 2;
++            root.request-covers(first, count);
++        }
++    }
 +
 +    background: Theme.page;
 +
@@ -1927,6 +2037,12 @@ index 0000000..d7544d6
 +                vertical-alignment: center;
 +                horizontal-stretch: 1;
 +            }
++            ComboBox {
++                model: ["Compact list", "List with covers"];
++                current-index: root.show-covers ? 1 : 0;
++                width: 166px;
++                selected(value) => { root.set-covers(value == "List with covers"); }
++            }
 +            Button { label: "Change folder…"; ghost: true; enabled: !root.busy; clicked => { root.pick-folder(); } }
 +            Button { label: "Refresh"; ghost: true; enabled: !root.busy; clicked => { root.refresh(); } }
 +        }
@@ -1944,22 +2060,45 @@ index 0000000..d7544d6
 +            }
 +        }
 +
-+        ScrollView {
++        scroll := ScrollView {
 +            vertical-stretch: 1;
 +            content-width: self.visible-width;
 +            VerticalLayout {
-+                spacing: 5px;
++                spacing: root.row-gap;
 +                for recording in root.recordings: Rectangle {
-+                    min-height: 58px;
++                    height: root.show-covers ? root.cover-row-height : 58px;
 +                    border-radius: Theme.r-sm;
 +                    background: Theme.panel;
 +                    HorizontalLayout {
 +                        padding-left: 14px;
 +                        padding-right: 12px;
 +                        spacing: 14px;
-+                        VerticalLayout {
++                        if !root.show-covers: VerticalLayout {
 +                            alignment: center;
 +                            Icon { glyph: Glyph.circle-play; size: 19px; tint: Theme.fg-muted; }
++                        }
++                        if root.show-covers: VerticalLayout {
++                            alignment: center;
++                            width: 108px;
++                            Rectangle {
++                                height: 61px;
++                                border-radius: Theme.r-sm;
++                                background: Theme.launch-well;
++                                clip: true;
++                                if recording.cover.width > 0: Image {
++                                    width: parent.width;
++                                    height: parent.height;
++                                    source: recording.cover;
++                                    image-fit: cover;
++                                }
++                                if recording.cover.width == 0: Icon {
++                                    x: (parent.width - self.width) / 2;
++                                    y: (parent.height - self.height) / 2;
++                                    glyph: Glyph.film;
++                                    size: 20px;
++                                    tint: Theme.fg-muted;
++                                }
++                            }
 +                        }
 +                        VerticalLayout {
 +                            alignment: center;

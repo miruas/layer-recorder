@@ -70,6 +70,31 @@ class LayerStudio(unittest.TestCase):
                 self.assertEqual(studio_service.recordings()["rows"], [])
             self.assertEqual(path.read_text(encoding="utf-8"), "[]")
 
+    def test_archive_cover_reuses_the_cache_and_tracks_video_changes(self):
+        from subprocess import CompletedProcess
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            video = folder / "capture.mkv"
+            video.write_bytes(b"original video")
+            project = folder / "project.katman"
+            project.write_text(json.dumps({
+                "format": "katman", "version": 1,
+                "sources": [{"type": "video", "file": video.name}],
+            }), encoding="utf-8")
+            with patch.object(studio_service, "CACHE", folder / "cache"), patch.object(
+                studio_service.subprocess, "run", return_value=CompletedProcess([], 0, b"cover")
+            ) as ffmpeg:
+                original = studio_service.recording_cover(project)
+                self.assertEqual(studio_service.recording_cover(project), original)
+                ffmpeg.assert_called_once()
+                video.write_bytes(b"replacement video")
+                replacement = studio_service.recording_cover(project)
+                self.assertNotEqual(replacement, original)
+                self.assertEqual(ffmpeg.call_count, 2)
+                video.unlink()
+                self.assertIsNone(studio_service.recording_cover(project))
+
     def test_normal_launcher_execs_only_the_integrated_editor(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

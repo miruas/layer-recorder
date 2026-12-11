@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Local recording-library and capture operations used by the Layer window."""
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from .common import SETTINGS_FILE, atomic_json, request, settings
+from .common import CACHE, SETTINGS_FILE, atomic_json, load_project, request, settings
 from .concat_bridge import prepare
 from .configuration import load_settings
 
@@ -57,6 +59,49 @@ def set_library(path):
     return recordings()
 
 
+def recording_cover(project):
+    """Cache the first decoded frame of the recording's first available video."""
+    project = Path(project)
+    if not project.is_file() or project.stat().st_size > 32 * 1024 * 1024:
+        return None
+    path, data = load_project(project)
+    for source in data["sources"]:
+        if source["type"] == "video":
+            media = (path.parent / source["file"]).resolve()
+            if media.is_file():
+                break
+    else:
+        return None
+
+    stat = media.stat()
+    fingerprint = (str(media), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    key = hashlib.sha256(os.fsencode(repr(fingerprint))).hexdigest()
+    folder = CACHE / "archive-covers-v1"
+    cover = folder / f"{key}.png"
+    if cover.is_file():
+        return str(cover)
+
+    frame = subprocess.run([
+        "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-filter_threads", "1",
+        "-protocol_whitelist", "file", "-format_whitelist", "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
+        "-i", str(media), "-map", "0:v:0", "-frames:v", "1",
+        "-vf", "scale=216:122:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+        "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1",
+    ], capture_output=True, check=True, timeout=8).stdout
+    if not frame:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".png", delete=False) as temp:
+        temporary = Path(temp.name)
+        try:
+            temp.write(frame)
+            temp.close()
+            temporary.replace(cover)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return str(cover)
+
+
 def capture(action):
     from .__main__ import ensure_daemon
 
@@ -79,6 +124,8 @@ def main():
     operation, *args = sys.argv[1:]
     if operation == "recordings" and not args:
         output = recordings()
+    elif operation == "cover" and len(args) == 1:
+        output = recording_cover(args[0])
     elif operation == "prepare" and len(args) == 1:
         output = str(prepare(args[0]))
     elif operation == "library" and len(args) == 1:
