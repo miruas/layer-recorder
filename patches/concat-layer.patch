@@ -1,3 +1,65 @@
+diff --git a/src/Cargo.lock b/src/Cargo.lock
+index 3745878..3714834 100644
+--- a/src/Cargo.lock
++++ b/src/Cargo.lock
+@@ -1282,6 +1282,7 @@ dependencies = [
+  "log",
+  "serde",
+  "serde_json",
++ "tempfile",
+ ]
+ 
+ [[package]]
+diff --git a/src/crates/concat-api/src/lib.rs b/src/crates/concat-api/src/lib.rs
+index 254a430..2e2a73d 100644
+--- a/src/crates/concat-api/src/lib.rs
++++ b/src/crates/concat-api/src/lib.rs
+@@ -921,6 +921,7 @@ impl Api {
+             })?,
+         };
+         let host_spec = export::ExportSpec {
++            smart_copy: spec.smart_copy,
+             output: spec.output.clone(),
+             crf: spec.crf.unwrap_or(DEFAULT_CRF),
+             preset: spec
+@@ -3672,6 +3673,7 @@ mod tests {
+         let refused = err(api.dispatch(Request::ExportRun {
+             path,
+             spec: ExportSpec {
++                smart_copy: false,
+                 output: scratch
+                     .path()
+                     .join("out.mp4")
+@@ -3710,6 +3712,7 @@ mod tests {
+         let started = match ok(api.dispatch(Request::ExportRun {
+             path: path.clone(),
+             spec: ExportSpec {
++                smart_copy: false,
+                 output: scratch
+                     .path()
+                     .join("out.mp4")
+@@ -3778,6 +3781,7 @@ mod tests {
+         ok(api.dispatch(Request::ExportRun {
+             path,
+             spec: ExportSpec {
++                smart_copy: false,
+                 output: scratch
+                     .path()
+                     .join("out.mp4")
+diff --git a/src/crates/concat-api/src/message.rs b/src/crates/concat-api/src/message.rs
+index 8488a08..dabfb7b 100644
+--- a/src/crates/concat-api/src/message.rs
++++ b/src/crates/concat-api/src/message.rs
+@@ -549,6 +549,9 @@ pub struct Fill {
+ #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct ExportSpec {
++    /// Try original packet export before rendering the picture.
++    #[serde(default)]
++    pub smart_copy: bool,
+     /// The file to write.
+     pub output: String,
+     /// Constant rate factor; lower is better and bigger. 20 when absent.
 diff --git a/src/crates/concat-doc/src/commands/clips.rs b/src/crates/concat-doc/src/commands/clips.rs
 index 42cf490..f91ad84 100644
 --- a/src/crates/concat-doc/src/commands/clips.rs
@@ -196,6 +258,695 @@ index c8fb9cb..3815f38 100644
  #[test]
  fn a_tail_trim_with_ripple_closes_up() {
      let mut h = project();
+diff --git a/src/crates/concat-export/Cargo.toml b/src/crates/concat-export/Cargo.toml
+index e56a27b..e12e375 100644
+--- a/src/crates/concat-export/Cargo.toml
++++ b/src/crates/concat-export/Cargo.toml
+@@ -22,11 +22,12 @@ concat-effects.workspace = true
+ concat-vision.workspace = true
+ serde = { version = "1", features = ["derive"] }
+ log = "0.4"
++serde_json.workspace = true
++tempfile = "3"
+ # The export's one line at its end: how it went and where its time went.
+ concat-log.workspace = true
+ 
+ [lints]
+ workspace = true
+ 
+-[dev-dependencies]
+-serde_json.workspace = true
++
+diff --git a/src/crates/concat-export/src/layer_smart.rs b/src/crates/concat-export/src/layer_smart.rs
+new file mode 100644
+index 0000000..e287107
+--- /dev/null
++++ b/src/crates/concat-export/src/layer_smart.rs
+@@ -0,0 +1,514 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++
++//! Original-packet export for a plain, full-frame capture cut.
++use super::{ClipKind, ColorSpace, ExportRequest, Halt, Reporter, VideoCodec};
++use serde_json::Value;
++use std::io::{Read, Seek};
++use std::path::Path;
++use std::process::{Command, Stdio};
++use std::time::{Duration, Instant};
++
++const SOURCE_TOLERANCE: f64 = 0.001;
++const OUTPUT_TOLERANCE: f64 = 0.002;
++const MAX_HEAD_SECONDS: f64 = 4.0;
++
++pub(crate) fn try_copy(
++    request: &ExportRequest,
++    visible: &[&super::ExportClip],
++    frames: i64,
++    destination: &Path,
++    reporter: &mut Reporter<'_>,
++) -> Result<bool, Halt> {
++    reporter.cancelled()?;
++    let copied = match copy(request, visible, frames, destination, reporter) {
++        Ok(encoded) => {
++            log::info!(
++                "Layer smart export copied {} frames and encoded {encoded} boundary frames",
++                frames - encoded
++            );
++            reporter.emit(frames, frames, "copying original video");
++            true
++        }
++        Err(reason) => {
++            log::debug!("Layer original-packet export uses the renderer: {reason}");
++            false
++        }
++    };
++    reporter.cancelled()?;
++    Ok(copied)
++}
++
++fn close(a: f64, b: f64, tolerance: f64) -> bool {
++    (a - b).abs() <= tolerance
++}
++
++fn copy(
++    request: &ExportRequest,
++    visible: &[&super::ExportClip],
++    frames: i64,
++    destination: &Path,
++    reporter: &mut Reporter<'_>,
++) -> Result<i64, String> {
++    let [clip] = visible else {
++        return Err("the timeline has multiple visible layers".into());
++    };
++    let codec = match request.codec {
++        VideoCodec::H264 => Codec::H264,
++        VideoCodec::Hevc => Codec::Hevc,
++        _ => return Err("the selected format requires rendering".into()),
++    };
++    let rate = request.rate_num as f64 / request.rate_den as f64;
++    let duration = frames as f64 / rate;
++    if request.hdr
++        || request.ten_bit
++        || request.color_space != ColorSpace::Sdr
++        || request.canvas[3] != 255
++        || request.effect_time_offset != 0.0
++        || clip.kind != ClipKind::Video
++        || clip.start != 0.0
++        || !close(clip.duration, duration, SOURCE_TOLERANCE)
++        || clip.speed != 1.0
++        || !clip.speed_curve.is_empty()
++        || clip.hold
++        || clip.frozen.is_some()
++        || clip.opacity != 1.0
++        || clip.scale != 1.0
++        || clip.overscan != 1.0
++        || clip.offset_x != 0.0
++        || clip.offset_y != 0.0
++        || clip.rotation != 0.0
++        || clip.stretch_x != 1.0
++        || clip.stretch_y != 1.0
++        || clip.flip_h
++        || clip.flip_v
++        || !matches!(clip.blend.as_str(), "" | "normal")
++        || clip.crop.is_some_and(|crop| crop != [0.0; 4])
++        || !clip.filter_chain.is_empty()
++        || !clip.effects.is_empty()
++        || !clip.animation.is_empty()
++        || !clip.transition_shapes.is_empty()
++        || clip.transition.is_some()
++        || clip.video_fade_in != 0.0
++        || clip.motion.is_some()
++        || clip.cutout.is_some()
++        || !clip.masks.is_empty()
++        || clip.stabilize.is_some()
++        || clip.backdrop.is_some()
++        || clip.color_range.is_some()
++        || !clip.source_start.is_finite()
++        || clip.source_start < 0.0
++    {
++        return Err("the timeline needs picture rendering".into());
++    }
++    let source = Path::new(&clip.path);
++    if !source.is_absolute() || !source.is_file() {
++        return Err("the source is not a local file".into());
++    }
++    let info = probe(
++        source,
++        &[
++            "-select_streams",
++            "v:0",
++            "-show_entries",
++            "stream=codec_name,width,height,has_b_frames,start_time,pix_fmt,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio,color_range,color_space,color_transfer,color_primaries,chroma_location:stream_side_data=rotation,displaymatrix:stream_tags=rotate",
++        ],
++        reporter,
++    )?;
++    let stream = &info["streams"][0];
++    let ratio_matches = |value: &Value| {
++        value
++            .as_str()
++            .and_then(|s| s.split_once('/'))
++            .is_some_and(|(n, d)| {
++                n.parse::<i128>()
++                    .ok()
++                    .zip(d.parse::<i128>().ok())
++                    .is_some_and(|(n, d)| {
++                        n > 0
++                            && d > 0
++                            && n * i128::from(request.rate_den) == d * i128::from(request.rate_num)
++                    })
++            })
++    };
++    let output_range = request.color_range.name();
++    let input_range = stream["color_range"].as_str();
++    if stream["codec_name"] != codec.name()
++        || stream["has_b_frames"] != 0
++        || stream["width"] != request.width
++        || stream["height"] != request.height
++        || stream["pix_fmt"] != "yuv420p"
++        || stream["start_time"]
++            .as_str()
++            .and_then(|s| s.parse::<f64>().ok())
++            != Some(0.0)
++        || !ratio_matches(&stream["avg_frame_rate"])
++        || !ratio_matches(&stream["r_frame_rate"])
++        || !matches!(
++            stream["sample_aspect_ratio"].as_str(),
++            None | Some("1:1" | "0:1" | "N/A")
++        )
++        || !matches!(
++            stream["field_order"].as_str(),
++            None | Some("progressive" | "unknown")
++        )
++        || stream["side_data_list"]
++            .as_array()
++            .is_some_and(|data| !data.is_empty())
++        || stream["tags"]["rotate"]
++            .as_str()
++            .is_some_and(|value| value != "0")
++        || matches!(
++            stream["color_transfer"].as_str(),
++            Some("smpte2084" | "arib-std-b67")
++        )
++        || !match input_range {
++            Some("pc") => output_range == "full",
++            None | Some("tv") => output_range == "limited",
++            _ => false,
++        }
++    {
++        return Err("source encoding differs from the requested format".into());
++    }
++
++    let first = clip.source_start;
++    let interval = format!("{:.6}%+#300", first + SOURCE_TOLERANCE);
++    let packets = probe(
++        source,
++        &[
++            "-select_streams",
++            "v:0",
++            "-read_intervals",
++            &interval,
++            "-show_entries",
++            "packet=pts_time,dts_time,flags",
++        ],
++        reporter,
++    )?;
++    let packets = packets["packets"]
++        .as_array()
++        .ok_or("no packets near the cut")?;
++    let point =
++        |packet: &Value, field: &str| packet[field].as_str().and_then(|x| x.parse::<f64>().ok());
++    let start = packets
++        .iter()
++        .position(|p| point(p, "pts_time").is_some_and(|t| close(t, first, SOURCE_TOLERANCE)))
++        .ok_or("the cut does not land on the source frame grid")?;
++    let mut head = 0;
++    let mut body_start = None;
++    for packet in &packets[start..] {
++        let pts = point(packet, "pts_time").ok_or("a packet has no timestamp")?;
++        let dts = point(packet, "dts_time").ok_or("a packet has no decode timestamp")?;
++        if !close(pts, dts, 0.000001) || !close(pts, first + head as f64 / rate, SOURCE_TOLERANCE) {
++            return Err("source timestamps are reordered or variable".into());
++        }
++        let flags = packet["flags"].as_str().ok_or("a packet has no flags")?;
++        if flags.contains('D') {
++            return Err("a packet cannot be presented".into());
++        }
++        if flags.starts_with('K') {
++            body_start = Some(pts);
++            break;
++        }
++        head += 1;
++        if head == frames {
++            break;
++        }
++    }
++    let Some(body_start) = body_start else {
++        return Err("there is no copyable keyframe within the cut".into());
++    };
++    if head as f64 / rate > MAX_HEAD_SECONDS {
++        return Err("the next keyframe is too far from the cut".into());
++    }
++
++    reporter.emit(0, frames, "copying original video");
++    let folder = tempfile::Builder::new()
++        .prefix(".layer-smart-")
++        .tempdir_in(destination.parent().unwrap_or(Path::new(".")))
++        .map_err(|e| e.to_string())?;
++    let result = folder.path().join("video.mp4");
++    let body = folder.path().join("body.mkv");
++    let mut command = ffmpeg();
++    seek(&mut command, source, body_start);
++    command.args(["-frames:v", &(frames - head).to_string(), "-c:v", "copy"]);
++    if head == 0 {
++        command.args(["-tag:v", codec.tag(false)]).arg(&result);
++    } else {
++        command.args(["-bsf:v", codec.annex_b()]).arg(&body);
++    }
++    run(command, reporter, "copy video", Duration::from_secs(300))?;
++
++    if head > 0 {
++        let mut command = ffmpeg();
++        let pts = point(&packets[start], "pts_time").ok_or("the first packet has no timestamp")?;
++        seek(&mut command, source, pts);
++        command.args([
++            "-frames:v",
++            &head.to_string(),
++            "-fps_mode",
++            "passthrough",
++            "-c:v",
++            codec.encoder(),
++            "-preset",
++            "ultrafast",
++            "-crf",
++            &request.crf.to_string(),
++            "-pix_fmt",
++            "yuv420p",
++            "-bf",
++            "0",
++            "-threads",
++            "4",
++        ]);
++        command.args(codec.headers());
++        for (metadata, argument) in [
++            ("color_space", "-colorspace"),
++            ("color_transfer", "-color_trc"),
++            ("color_primaries", "-color_primaries"),
++            ("chroma_location", "-chroma_sample_location"),
++        ] {
++            if let Some(value) = stream[metadata].as_str().filter(|s| *s != "unknown") {
++                command.args([argument, value]);
++            }
++        }
++        command.args([
++            "-color_range",
++            if output_range == "full" { "pc" } else { "tv" },
++        ]);
++        command.arg(folder.path().join("head.mkv"));
++        run(
++            command,
++            reporter,
++            "encode the cut boundary",
++            Duration::from_secs(120),
++        )?;
++        let recipe = folder.path().join("cut.ffconcat");
++        std::fs::write(
++            &recipe,
++            format!(
++                "ffconcat version 1.0\nfile head.mkv\nduration {:.9}\nfile body.mkv\n",
++                head as f64 / rate
++            ),
++        )
++        .map_err(|e| e.to_string())?;
++        let mut command = ffmpeg();
++        command
++            .args(["-f", "concat", "-safe", "1", "-auto_convert", "0", "-i"])
++            .arg(recipe)
++            .args([
++                "-map",
++                "0:v:0",
++                "-an",
++                "-c:v",
++                "copy",
++                "-tag:v",
++                codec.tag(true),
++            ])
++            .arg(&result);
++        run(
++            command,
++            reporter,
++            "join the cut boundary",
++            Duration::from_secs(300),
++        )?;
++    }
++
++    // Verify every output timestamp. Source-level CFR labels alone do not
++    // distinguish a variable-rate clip with the same average.
++    let timing = probe(
++        &result,
++        &[
++            "-select_streams",
++            "v:0",
++            "-show_entries",
++            "packet=pts_time,dts_time:stream=duration",
++        ],
++        reporter,
++    )?;
++    let packets = timing["packets"]
++        .as_array()
++        .ok_or("the output contains no packets")?;
++    if packets.len() != frames as usize
++        || packets.iter().enumerate().any(|(i, packet)| {
++            ["pts_time", "dts_time"].iter().any(|field| {
++                !point(packet, field).is_some_and(|ts| close(ts, i as f64 / rate, OUTPUT_TOLERANCE))
++            })
++        })
++        || !point(&timing["streams"][0], "duration")
++            .is_some_and(|t| close(t, duration, OUTPUT_TOLERANCE))
++    {
++        return Err("the copied video did not match the timeline's frame grid".into());
++    }
++    std::fs::rename(result, destination).map_err(|e| e.to_string())?;
++    Ok(head)
++}
++
++#[derive(Clone, Copy)]
++enum Codec {
++    H264,
++    Hevc,
++}
++impl Codec {
++    fn name(self) -> &'static str {
++        match self {
++            Self::H264 => "h264",
++            Self::Hevc => "hevc",
++        }
++    }
++    fn encoder(self) -> &'static str {
++        match self {
++            Self::H264 => "libx264",
++            Self::Hevc => "libx265",
++        }
++    }
++    fn annex_b(self) -> &'static str {
++        match self {
++            Self::H264 => "h264_mp4toannexb",
++            Self::Hevc => "hevc_mp4toannexb",
++        }
++    }
++    fn tag(self, mixed: bool) -> &'static str {
++        match (self, mixed) {
++            (Self::H264, true) => "avc3",
++            (Self::H264, false) => "avc1",
++            (Self::Hevc, true) => "hev1",
++            (Self::Hevc, false) => "hvc1",
++        }
++    }
++    fn headers(self) -> [&'static str; 2] {
++        match self {
++            Self::H264 => ["-x264-params", "repeat-headers=1:open-gop=0"],
++            Self::Hevc => [
++                "-x265-params",
++                "pools=4:frame-threads=2:repeat-headers=1:open-gop=0:log-level=error",
++            ],
++        }
++    }
++}
++
++fn ffmpeg() -> Command {
++    let mut command = Command::new("ffmpeg");
++    command.args([
++        "-v",
++        "error",
++        "-xerror",
++        "-nostdin",
++        "-y",
++        "-protocol_whitelist",
++        "file",
++    ]);
++    command
++}
++
++fn seek(command: &mut Command, source: &Path, seconds: f64) {
++    command
++        .args(["-ss", &format!("{seconds:.6}"), "-i"])
++        .arg(source)
++        .args(["-map", "0:v:0", "-an", "-map_metadata", "-1"]);
++}
++
++fn probe(path: &Path, args: &[&str], reporter: &Reporter<'_>) -> Result<Value, String> {
++    let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
++    let mut command = Command::new("ffprobe");
++    command
++        .args(["-v", "error", "-protocol_whitelist", "file", "-of", "json"])
++        .args(args)
++        .arg(path);
++    command.stdout(output.try_clone().map_err(|e| e.to_string())?);
++    run(command, reporter, "probe video", Duration::from_secs(30))?;
++    output.rewind().map_err(|e| e.to_string())?;
++    const LIMIT: u64 = 32 * 1024 * 1024;
++    let mut bytes = Vec::new();
++    output
++        .take(LIMIT + 1)
++        .read_to_end(&mut bytes)
++        .map_err(|e| e.to_string())?;
++    if bytes.len() as u64 > LIMIT {
++        return Err("packet verification limit exceeded".into());
++    }
++    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
++}
++
++fn run(
++    mut command: Command,
++    reporter: &Reporter<'_>,
++    name: &str,
++    timeout: Duration,
++) -> Result<(), String> {
++    let begin = Instant::now();
++    let mut child = command
++        .stdin(Stdio::null())
++        .stderr(Stdio::null())
++        .spawn()
++        .map_err(|e| format!("{name}: {e}"))?;
++    loop {
++        if reporter.cancelled().is_err() || begin.elapsed() >= timeout {
++            let _ = child.kill();
++            let _ = child.wait();
++            return Err(format!("{name} was stopped"));
++        }
++        match child.try_wait() {
++            Ok(Some(status)) if status.success() => return Ok(()),
++            Ok(Some(status)) => return Err(format!("{name}: {status}")),
++            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
++            Err(error) => {
++                let _ = child.kill();
++                let _ = child.wait();
++                return Err(format!("{name}: {error}"));
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    use std::sync::atomic::AtomicBool;
++
++    #[test]
++    fn a_cut_between_keyframes_preserves_the_decoded_copy_body() {
++        let scratch = tempfile::tempdir().unwrap();
++        let source = scratch.path().join("source.mp4");
++        let result = scratch.path().join("cut.mp4");
++        let Ok(status) = ffmpeg()
++            .args(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30", "-t", "4",
++                "-c:v", "libx264", "-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
++                "-bf", "0", "-pix_fmt", "yuv420p", "-color_range", "tv"])
++            .arg(&source).status() else {
++                eprintln!("skipped: ffmpeg is not available");
++                return;
++        };
++        assert!(status.success(), "could not encode the long-GOP test source");
++
++        let mut request: ExportRequest = serde_json::from_value(json!({
++            "output": result, "width": 96, "height": 64, "rateNum": 30, "rateDen": 1,
++            "crf": 20, "preset": "veryfast", "smartCopy": true,
++            "clips": [{"path": source, "kind": "video", "start": 0, "duration": 2,
++                "sourceStart": 0.4, "track": 0, "hidden": false, "muted": true}]
++        })).unwrap();
++        let cancelled = AtomicBool::new(false);
++        let mut reporter = Reporter { progress: &mut |_, _, _| {}, cancel: &cancelled };
++
++        let encoded = copy(&request, &[&request.clips[0]], 60, &result, &mut reporter).unwrap();
++        assert_eq!(encoded, 18);
++        let hashes = |path: &Path| {
++            let output = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path)
++                .args(["-map", "0:v:0", "-f", "framemd5", "-"]).output().unwrap();
++            assert!(output.status.success());
++            String::from_utf8(output.stdout).unwrap().lines().filter(|line| !line.starts_with('#'))
++                .map(|line| line.rsplit(',').next().unwrap().trim().to_owned()).collect::<Vec<_>>()
++        };
++        let input = hashes(&source);
++        let output = hashes(&result);
++        assert_eq!(output.len(), 60);
++        assert_eq!(output[18..], input[30..72]);
++
++        request.clips[0].flip_h = true;
++        assert!(!try_copy(&request, &[&request.clips[0]], 60, &result, &mut reporter).unwrap());
++        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
++        assert!(matches!(try_copy(&request, &[&request.clips[0]], 60, &result, &mut reporter),
++            Err(Halt::Cancelled)));
++        assert_eq!(hashes(&result), output);
++    }
++}
+diff --git a/src/crates/concat-export/src/lib.rs b/src/crates/concat-export/src/lib.rs
+index 792f2e1..d8acc7b 100644
+--- a/src/crates/concat-export/src/lib.rs
++++ b/src/crates/concat-export/src/lib.rs
+@@ -23,6 +23,8 @@
+ mod ahead;
+ pub mod chains;
+ pub mod flatten;
++#[cfg(target_os = "linux")]
++mod layer_smart;
+ pub mod parts;
+ mod resolve;
+ pub mod rgba;
+@@ -541,6 +543,9 @@ fn unity() -> f64 {
+ #[derive(Clone, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct ExportRequest {
++    /// Keep the original video packets when the timeline permits it.
++    #[serde(default)]
++    pub smart_copy: bool,
+     /// The file to write. Siblings named `.{stem}.concat-*` are used as
+     /// scratch during the render and removed afterwards.
+     pub output: String,
+@@ -1274,18 +1279,30 @@ pub fn render_on(
+                     })
+             });
+             op.step("render");
+-            let picture = render_picture(
+-                request,
+-                compositor,
+-                rate,
+-                total_frames,
+-                &visible,
+-                transitions,
+-                &silent,
+-                plan.as_ref(),
+-                &mut reporter,
+-                &mut spent,
+-            );
++            #[cfg(target_os = "linux")]
++            let copied = if request.smart_copy {
++                layer_smart::try_copy(request, &visible, total_frames, &silent, &mut reporter)
++            } else {
++                Ok(false)
++            };
++            #[cfg(not(target_os = "linux"))]
++            let copied = Ok(false);
++            let picture = match copied {
++                Err(error) => Err(error),
++                Ok(true) => Ok(()),
++                Ok(false) => render_picture(
++                    request,
++                    compositor,
++                    rate,
++                    total_frames,
++                    &visible,
++                    transitions,
++                    &silent,
++                    plan.as_ref(),
++                    &mut reporter,
++                    &mut spent,
++                ),
++            };
+             if picture.is_err() {
+                 picture_failed.store(true, Ordering::Relaxed);
+             }
+@@ -3627,6 +3644,7 @@ pub fn preview_plan(
+     // build_timeline reads only the output format off the request; the shim
+     // keeps one conversion path rather than a preview-flavoured copy of it.
+     let shim = ExportRequest {
++        smart_copy: false,
+         output: String::new(),
+         width,
+         height,
+@@ -4961,6 +4979,7 @@ mod tests {
+         footage.media_width = Some(64);
+         footage.media_height = Some(64);
+         let request = |codec: VideoCodec, output: &Path| ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: output.to_string_lossy().into_owned(),
+             width: 64,
+@@ -5050,6 +5069,7 @@ mod tests {
+         footage.media_height = Some(64);
+         let nested = root.join("Movies").join("Concat");
+         let request = ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: nested.join("out.mp4").to_string_lossy().into_owned(),
+             width: 64,
+@@ -5133,6 +5153,7 @@ mod tests {
+         footage.scale = 384.0 / 108.0;
+         let output = dir.join("tall.mp4");
+         let request = ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: output.to_string_lossy().into_owned(),
+             width: 108,
+@@ -5222,6 +5243,7 @@ mod tests {
+         footage.media_height = Some(64);
+         let output = dir.join("out.mp4");
+         let request = ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: output.to_string_lossy().into_owned(),
+             width: 64,
+@@ -5326,6 +5348,7 @@ mod tests {
+         sound.path = tone.to_string_lossy().into_owned();
+         sound.has_audio = Some(true);
+         let request = |codec: VideoCodec, output: &Path| ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 0],
+             output: output.to_string_lossy().into_owned(),
+             width: 64,
+@@ -5520,6 +5543,7 @@ mod tests {
+         footage.media_height = Some(64);
+         footage.has_audio = Some(false);
+         let request = |clip: ExportClip, output: &Path| ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: output.to_string_lossy().into_owned(),
+             width: 64,
+@@ -5636,6 +5660,7 @@ mod tests {
+         footage.media_height = Some(64);
+         footage.has_audio = Some(false);
+         let request = |clip: ExportClip, output: &Path| ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: output.to_string_lossy().into_owned(),
+             width: 64,
+@@ -6035,6 +6060,7 @@ mod tests {
+         sound.media_duration = Some(10.0);
+         sound.has_audio = Some(true);
+         let request = ExportRequest {
++            smart_copy: false,
+             canvas: [0, 0, 0, 255],
+             output: dir.join("out.mp4").to_string_lossy().into_owned(),
+             width,
+diff --git a/src/crates/concat-host/src/consolidate.rs b/src/crates/concat-host/src/consolidate.rs
+index e413d91..9f8639c 100644
+--- a/src/crates/concat-host/src/consolidate.rs
++++ b/src/crates/concat-host/src/consolidate.rs
+@@ -128,6 +128,7 @@ impl Consolidation {
+         let hdr = color_space != concat_export::ColorSpace::Sdr;
+         let canvas = self.frame.canvas;
+         ExportRequest {
++            smart_copy: false,
+             output: output.to_string_lossy().into_owned(),
+             canvas: [canvas.r, canvas.g, canvas.b, canvas.a],
+             width: self.frame.width.get(),
 diff --git a/src/crates/concat-host/src/dirs.rs b/src/crates/concat-host/src/dirs.rs
 index 17ab10f..cbf26ee 100644
 --- a/src/crates/concat-host/src/dirs.rs
@@ -223,6 +974,252 @@ index 17ab10f..cbf26ee 100644
              Ok(dirs)
          }
      }
+diff --git a/src/crates/concat-host/src/export.rs b/src/crates/concat-host/src/export.rs
+index 70cf8fa..e95fd85 100644
+--- a/src/crates/concat-host/src/export.rs
++++ b/src/crates/concat-host/src/export.rs
+@@ -23,6 +23,7 @@ use crate::session::Session;
+ /// and any rasterised titles rejoining as image clips.
+ #[derive(Clone, Debug, Default)]
+ pub struct ExportSpec {
++    pub smart_copy: bool,
+     /// The file to write.
+     pub output: String,
+     /// Constant rate factor; lower is better quality and a bigger file.
+@@ -98,6 +99,7 @@ pub fn request_for(
+     let resume = resume_for(project, &clips);
+     let canvas = frame.canvas;
+     ExportRequest {
++        smart_copy: spec.smart_copy,
+         output: spec.output.clone(),
+         width: frame.width.get(),
+         height: frame.height.get(),
+diff --git a/src/crates/concat-host/src/export_apart.rs b/src/crates/concat-host/src/export_apart.rs
+index 29efa81..8c89d81 100644
+--- a/src/crates/concat-host/src/export_apart.rs
++++ b/src/crates/concat-host/src/export_apart.rs
+@@ -32,6 +32,8 @@ pub struct Export;
+ /// Everything an export needs from the window.
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ pub struct Order {
++    #[serde(default)]
++    pub smart_copy: bool,
+     /// A copy of the edit as it is now, saved or not, as its file's text.
+     pub project: String,
+     /// The project's folder, which its media's paths are relative to.
+@@ -101,9 +103,10 @@ impl Step {
+ }
+ 
+ /// Every stage the window says in its own words.
+-const STAGES: [&str; 4] = [
++const STAGES: [&str; 5] = [
+     "rendering",
+     concat_export::RENDERING_IN_SOFTWARE,
++    "copying original video",
+     "mixing audio",
+     "muxing",
+ ];
+@@ -122,6 +125,7 @@ impl Order {
+         rate_den: i64,
+     ) -> Order {
+         Order {
++            smart_copy: spec.smart_copy,
+             project: concat_doc::file::write(project),
+             project_dir,
+             output: spec.output.clone(),
+@@ -156,6 +160,7 @@ impl Order {
+     /// The spec the window started from, read back.
+     fn spec(&self) -> Result<ExportSpec, String> {
+         Ok(ExportSpec {
++            smart_copy: self.smart_copy,
+             output: self.output.clone(),
+             crf: self.crf,
+             preset: self.preset.clone(),
+@@ -392,6 +397,7 @@ mod tests {
+     #[test]
+     fn an_order_names_only_imported_packages() {
+         let spec = ExportSpec {
++            smart_copy: false,
+             output: "out.mp4".into(),
+             crf: 18,
+             preset: "veryfast".into(),
+@@ -436,6 +442,7 @@ mod tests {
+     #[test]
+     fn an_order_reads_back_as_the_spec_it_was_made_from() {
+         let spec = ExportSpec {
++            smart_copy: false,
+             output: "out.mp4".into(),
+             crf: 18,
+             preset: "veryfast".into(),
+diff --git a/src/crates/concat-host/tests/export.rs b/src/crates/concat-host/tests/export.rs
+index 3bae760..bbc193f 100644
+--- a/src/crates/concat-host/tests/export.rs
++++ b/src/crates/concat-host/tests/export.rs
+@@ -675,6 +675,7 @@ impl Studio {
+         eprintln!("{label}: exporting");
+         let frame = self.session.frame();
+         let spec = ExportSpec {
++            smart_copy: false,
+             output: self
+                 .exports
+                 .join(format!("{}.mp4", label.replace(' ', "-")))
+@@ -867,6 +868,7 @@ fn an_export_draws_on_a_lent_compositor() {
+         start: at(0.0),
+     });
+     let spec = ExportSpec {
++        smart_copy: false,
+         output: scratch
+             .path()
+             .join("lent.mp4")
+@@ -1427,6 +1429,7 @@ fn an_hlg_timeline_exports_as_hdr_or_sdr() {
+ 
+     let written = |hdr: bool, codec: VideoCodec| {
+         let spec = ExportSpec {
++            smart_copy: false,
+             output: scratch
+                 .path()
+                 .join(format!("out-{hdr}.mp4"))
+@@ -2177,6 +2180,7 @@ fn cuts_between_frames_leave_no_black_frame() {
+             let request = export::request(
+                 &studio.session,
+                 &ExportSpec {
++                    smart_copy: false,
+                     output: output.to_string_lossy().into_owned(),
+                     crf: 16,
+                     preset: "ultrafast".into(),
+@@ -2290,6 +2294,7 @@ fn shots_whose_sound_outlasts_their_picture_leave_no_black_frame() {
+         let request = export::request(
+             &studio.session,
+             &ExportSpec {
++                smart_copy: false,
+                 output: output.to_string_lossy().into_owned(),
+                 crf: 16,
+                 preset: "ultrafast".into(),
+@@ -2895,6 +2900,7 @@ fn consolidation_keeps_the_global_frame_grid_at_fractional_starts() {
+         let request = export::request(
+             &reopened,
+             &ExportSpec {
++                smart_copy: false,
+                 output: output.to_string_lossy().into_owned(),
+                 crf: 16,
+                 preset: "fast".into(),
+diff --git a/src/crates/concat-host/tests/export/consolidate.rs b/src/crates/concat-host/tests/export/consolidate.rs
+index 638037f..04939f3 100644
+--- a/src/crates/concat-host/tests/export/consolidate.rs
++++ b/src/crates/concat-host/tests/export/consolidate.rs
+@@ -62,6 +62,7 @@ fn draw_whole(studio: &mut Studio, label: &str) -> Exported {
+     let reopened = studio.reopen();
+     let output = studio.exports.join(format!("{label}.mp4"));
+     let spec = ExportSpec {
++        smart_copy: false,
+         output: output.to_string_lossy().into_owned(),
+         crf: 16,
+         preset: "fast".into(),
+@@ -515,6 +516,7 @@ fn pieces_cut_between_frames_merge_into_the_frames_they_covered() {
+             let reopened = studio.reopen();
+             let output = studio.exports.join(format!("{name}.mp4"));
+             let spec = ExportSpec {
++                smart_copy: false,
+                 output: output.to_string_lossy().into_owned(),
+                 crf: 8,
+                 preset: "fast".into(),
+diff --git a/src/crates/concat-host/tests/export/resume.rs b/src/crates/concat-host/tests/export/resume.rs
+index 390f4bf..2ed0804 100644
+--- a/src/crates/concat-host/tests/export/resume.rs
++++ b/src/crates/concat-host/tests/export/resume.rs
+@@ -32,6 +32,7 @@ fn counted(scratch: &Scratch, name: &str) -> (Studio, ExportRequest, PathBuf) {
+     });
+     let output = studio.exports.join(format!("{name}.mp4"));
+     let spec = ExportSpec {
++        smart_copy: false,
+         output: output.to_string_lossy().into_owned(),
+         crf: 8,
+         preset: "fast".into(),
+@@ -119,6 +120,7 @@ fn the_parts_of_another_edit_are_not_taken_up() {
+         }],
+     });
+     let spec = ExportSpec {
++        smart_copy: false,
+         output: output.to_string_lossy().into_owned(),
+         crf: 8,
+         preset: "fast".into(),
+diff --git a/src/crates/concat-host/tests/export_speed.rs b/src/crates/concat-host/tests/export_speed.rs
+index e113145..b735720 100644
+--- a/src/crates/concat-host/tests/export_speed.rs
++++ b/src/crates/concat-host/tests/export_speed.rs
+@@ -404,6 +404,7 @@ fn an_ordinary_project_exports_at_speed() {
+         _ => VideoCodec::Hevc,
+     };
+     let spec = ExportSpec {
++        smart_copy: false,
+         output: root.join("out.mp4").to_string_lossy().into_owned(),
+         crf: 23,
+         preset: "medium".to_owned(),
+diff --git a/src/crates/concat-host/tests/stabilize.rs b/src/crates/concat-host/tests/stabilize.rs
+index d2bdfa9..7fdd491 100644
+--- a/src/crates/concat-host/tests/stabilize.rs
++++ b/src/crates/concat-host/tests/stabilize.rs
+@@ -149,6 +149,7 @@ fn wobble(frames: &[Vec<u8>]) -> f64 {
+ 
+ fn export_to(session: &Session, output: &Path) -> String {
+     let spec = ExportSpec {
++        smart_copy: false,
+         output: output.to_string_lossy().into_owned(),
+         crf: 12,
+         preset: "ultrafast".to_owned(),
+diff --git a/src/crates/concat-media/src/encode.rs b/src/crates/concat-media/src/encode.rs
+index 4222a82..519cb2f 100644
+--- a/src/crates/concat-media/src/encode.rs
++++ b/src/crates/concat-media/src/encode.rs
+@@ -214,6 +214,12 @@ impl VideoCodec {
+                 "libopenh264",
+             ],
+             VideoCodec::H264 if windows => &["h264_mf", "libopenh264"],
++            // Layer's Linux distributions can link these GPL encoders.
++            // Use them when present without making them a runtime requirement.
++            VideoCodec::H264 if cfg!(target_os = "linux") && hardware => {
++                &["h264_nvenc", "h264_qsv", "h264_amf", "libx264", "libopenh264"]
++            }
++            VideoCodec::H264 if cfg!(target_os = "linux") => &["libx264", "libopenh264"],
+             VideoCodec::H264 if hardware => &["h264_nvenc", "h264_qsv", "h264_amf", "libopenh264"],
+             VideoCodec::H264 => &["libopenh264"],
+             VideoCodec::Hevc if macos => &["hevc_videotoolbox"],
+@@ -227,6 +233,10 @@ impl VideoCodec {
+                 "hevc_mf",
+                 "libkvazaar",
+             ],
++            VideoCodec::Hevc if cfg!(target_os = "linux") && hardware => {
++                &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265", "libkvazaar"]
++            }
++            VideoCodec::Hevc if cfg!(target_os = "linux") => &["libx265", "libkvazaar"],
+             VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libkvazaar"],
+             VideoCodec::Av1 if macos => &["libsvtav1", "libaom-av1"],
+             VideoCodec::Av1 if hardware => {
+@@ -1193,6 +1203,24 @@ fn open_video(
+     // holding the target.
+     let bufsize = format!("{}k", options.bitrate_kbps);
+     let settings = match encoder_name {
++        "libx264" | "libx265" if cbr => ffmpeg::dict! {
++            "preset" => options.preset.as_str(),
++            "b" => bitrate.as_str(),
++            "minrate" => bitrate.as_str(),
++            "maxrate" => bitrate.as_str(),
++            "bufsize" => bufsize.as_str(),
++        },
++        "libx264" | "libx265" if average => ffmpeg::dict! {
++            "preset" => options.preset.as_str(),
++            "b" => bitrate.as_str(),
++            "maxrate" => peak.as_str(),
++            "bufsize" => window.as_str(),
++        },
++        "libx264" | "libx265" => ffmpeg::dict! {
++            "preset" => options.preset.as_str(),
++            "crf" => &options.crf.min(51).to_string(),
++        },
++
+         // Kvazaar, steered by the bitrate on the context (above). Its own
+         // preset names match x264's, and "medium" is its default; the
+         // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
 index 0000000..aa360f3
@@ -544,7 +1541,7 @@ index 0000000..aa360f3
 +    Ok(serde_json::from_slice(&output.stdout)?)
 +}
 diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
-index c2ffdef..5dd7cd5 100644
+index c2ffdef..1f72e41 100644
 --- a/src/crates/concat/src/lib.rs
 +++ b/src/crates/concat/src/lib.rs
 @@ -42,6 +42,7 @@ mod grading;
@@ -555,7 +1552,7 @@ index c2ffdef..5dd7cd5 100644
  mod meters;
  mod motion_tiles;
  mod platform;
-@@ -317,6 +318,11 @@ fn watch_window_thread() -> slint::Timer {
+@@ -317,6 +318,15 @@ fn watch_window_thread() -> slint::Timer {
  }
  
  fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint::PlatformError> {
@@ -563,11 +1560,15 @@ index c2ffdef..5dd7cd5 100644
 +    if matches!(layer_instance, layer::Instance::Existing) {
 +        return Ok(());
 +    }
-+    let (layer_project, project) = if layer::enabled() { (project, None) } else { (None, project) };
++    let (layer_project, project) = if layer::enabled() {
++        (project, None)
++    } else {
++        (None, project)
++    };
      // The interface scale: a percent of the display's own, applied once
      // the window is up and kept through moves between monitors; see
      // `platform::apply_ui_scale`. https://github.com/jub0t/Concat/issues/320
-@@ -343,6 +349,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -343,6 +353,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
      // same "no project open yet" no-op that a picked one does.
      let gpu = platform::select_backend(
          |paths| {
@@ -578,7 +1579,17 @@ index c2ffdef..5dd7cd5 100644
              Shell::with(|shell, app| {
                  {
                      let mut studio = shell.studio.borrow_mut();
-@@ -2999,6 +3009,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -2399,6 +2413,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+     app.on_export_hdr_changed(on_window!(|state, on: bool| {
+         state.handle(Msg::Export(ExportMsg::HdrChanged(on)));
+     }));
++    app.on_export_smart_copy_changed(on_window!(|state, on: bool| {
++        state.handle(Msg::Export(ExportMsg::SmartCopyChanged(on)));
++    }));
+     app.on_export_ten_bit_changed(on_window!(|state, on: bool| {
+         state.handle(Msg::Export(ExportMsg::TenBitChanged(on)));
+     }));
+@@ -2999,6 +3016,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
          }
      });
  
@@ -587,6 +1598,58 @@ index c2ffdef..5dd7cd5 100644
      if let Some(path) = project {
          // Use the same loader as Open project, after all callbacks and models
          // are installed. Make the path absolute so recents never depend on the
+diff --git a/src/crates/concat/src/panes/export.rs b/src/crates/concat/src/panes/export.rs
+index 4394f8a..c328115 100644
+--- a/src/crates/concat/src/panes/export.rs
++++ b/src/crates/concat/src/panes/export.rs
+@@ -51,6 +51,7 @@ pub enum ExportMsg {
+     RateChanged(i32),
+     CodecChanged(i32),
+     TenBitChanged(bool),
++    SmartCopyChanged(bool),
+     /// For an HDR timeline: written HDR (true), or tone-mapped to SDR.
+     HdrChanged(bool),
+     /// The target bitrate field, in Mbps: the bitrate becomes a custom one.
+@@ -91,6 +92,7 @@ pub struct ExportPane {
+     /// Index into `VideoCodec::ALL`.
+     pub codec: usize,
+     pub ten_bit: bool,
++    smart_copy: bool,
+     /// An HDR timeline written tone-mapped to SDR rather than as it is.
+     pub sdr: bool,
+     /// The typed bitrate in kbps, the one written when `custom`.
+@@ -116,6 +118,7 @@ impl Default for ExportPane {
+             custom: false,
+             codec: 0,
+             ten_bit: false,
++            smart_copy: false,
+             sdr: false,
+             bitrate: 8000,
+             phase: ExportPhase::Idle,
+@@ -161,6 +164,7 @@ impl ExportPane {
+                 }
+             }
+             ExportMsg::TenBitChanged(on) => self.ten_bit = on,
++            ExportMsg::SmartCopyChanged(on) => self.smart_copy = on,
+             ExportMsg::HdrChanged(on) => self.sdr = !on,
+             ExportMsg::BitrateChanged(mbps) => {
+                 if mbps.is_finite() {
+@@ -490,6 +494,7 @@ impl ExportPane {
+             return;
+         };
+         let spec = ExportSpec {
++            smart_copy: self.smart_copy,
+             output: output.clone(),
+             // Unused at an average bitrate; the quality the encoder falls
+             // back on were it ever not given one.
+@@ -637,6 +642,7 @@ impl ExportPane {
+         let frame = showing_frame(studio);
+         let container = self.codec(studio).container();
+         ExportData {
++            smart_copy: self.smart_copy,
+             open: self.open,
+             name: self.name.as_str().into(),
+             // The name as it will be written: trimmed, as `begin` trims it.
 diff --git a/src/crates/concat/src/platform.rs b/src/crates/concat/src/platform.rs
 index c8c547e..647772b 100644
 --- a/src/crates/concat/src/platform.rs
@@ -601,7 +1664,7 @@ index c8c547e..647772b 100644
  }
  
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..a835286 100644
+index 0276ce8..3fe5721 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,7 @@ import {
@@ -641,7 +1704,15 @@ index 0276ce8..a835286 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -716,6 +730,8 @@ export component App inherits Window {
+@@ -381,6 +395,7 @@ export component App inherits Window {
+     callback export-browse();
+     callback export-rate-changed(index: int);
+     callback export-codec-changed(index: int);
++    callback export-smart-copy-changed(bool);
+     callback export-ten-bit-changed(on: bool);
+     callback export-hdr-changed(on: bool);
+     callback export-bitrate-changed(mbps: float);
+@@ -716,6 +731,8 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -650,7 +1721,7 @@ index 0276ce8..a835286 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +765,19 @@ export component App inherits Window {
+@@ -749,7 +766,19 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -671,6 +1742,70 @@ index 0276ce8..a835286 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
+@@ -924,6 +953,8 @@ export component App inherits Window {
+         width: root.width;
+         height: root.height - root.sheets-top;
+         data: root.export;
++        layer-mode: root.layer-mode;
++        smart-copy-changed(on) => { root.export-smart-copy-changed(on); }
+         preview-frame: Editor.preview-frame;
+         playhead: Editor.playhead;
+         duration-seconds: Editor.duration-seconds;
+diff --git a/src/crates/concat/ui/dialogs/export.slint b/src/crates/concat/ui/dialogs/export.slint
+index 3581419..97a1e10 100644
+--- a/src/crates/concat/ui/dialogs/export.slint
++++ b/src/crates/concat/ui/dialogs/export.slint
+@@ -26,6 +26,7 @@ import { Fmt } from "../util.slint";
+ export enum ExportPhase { idle, running, done, failed }
+ 
+ export struct ExportData {
++    smart-copy: bool,
+     open: bool,
+     /// the file name, without folder or extension
+     name: string,
+@@ -576,6 +577,8 @@ component Measure inherits HorizontalLayout {
+ }
+ 
+ export component ExportDialog inherits Rectangle {
++    in property <bool> layer-mode;
++    callback smart-copy-changed(bool);
+     in property <ExportData> data;
+     /// How far the system's bars reach into the window (its
+     /// safe-area-insets; zero on a desk). The sheet's panel runs behind
+@@ -835,13 +838,26 @@ export component ExportDialog inherits Rectangle {
+             Measure {
+                 padding: 14px;
+ 
+-                ExportFooter {
+-                    data: root.data;
+-                    narrow: root.columns == 1;
+-                    begin => { root.begin(); }
+-                    cancel => { root.cancel(); }
+-                    reveal => { root.reveal(); }
+-                    again => { root.again(); }
++                VerticalLayout {
++                    spacing: 8px;
++                    if root.layer-mode && !root.running && root.data.phase == ExportPhase.idle: DialogRow {
++                        label: "Keep source video bitrate when possible";
++                        HorizontalLayout {
++                            alignment: end;
++                            Switch {
++                                checked: root.data.smart-copy;
++                                toggled(on) => { root.smart-copy-changed(on); }
++                            }
++                        }
++                    }
++                    ExportFooter {
++                        data: root.data;
++                        narrow: root.columns == 1;
++                        begin => { root.begin(); }
++                        cancel => { root.cancel(); }
++                        reveal => { root.reveal(); }
++                        again => { root.again(); }
++                    }
+                 }
+             }
+         }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
 index 0000000..e3ea3a6
