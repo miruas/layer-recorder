@@ -1,24 +1,132 @@
-name: Build installable Arch release
+name: Build Layer 0.8.0 on AWS Spot
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: layer-aws-0.8.0
+  cancel-in-progress: false
 jobs:
-  arch-package:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+  release:
+    if: github.repository == 'miruas/layer-recorder' && github.ref == 'refs/heads/release/aws-0.8.0'
+    runs-on: layer-spot-b06202f
+    timeout-minutes: 300
+    env:
+      SOURCE_SHA: b06202f1e92e61ae6aa9797e4d087feaef1edd2b
+      RELEASE_TAG: v0.8.0
     steps:
-      - uses: actions/checkout@v6
+      - name: Check out the exact main revision
+        uses: actions/checkout@v6
         with:
+          ref: b06202f1e92e61ae6aa9797e4d087feaef1edd2b
           fetch-depth: 0
-      - name: Build compiled package and corresponding sources
-        run: python3 tools/release-container.py
-      - name: Upload release candidates
+          persist-credentials: false
+      - name: Validate host and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SOURCE_SHA" FETCH_HEAD
+          python3 tools/check-public-tree.py
+          docker info --format '{{.ServerVersion}}'
+          df -h .
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build and verify Arch and CachyOS package
+        shell: bash
+        run: |
+          set -euo pipefail
+          time -p python3 tools/release-container.py
+          (
+            cd dist
+            sha256sum --check layer-recorder-0.8.0-SHA256SUMS
+          )
+          tar --zstd -tf dist/layer-recorder-0.8.0-1-x86_64.pkg.tar.zst > "$RUNNER_TEMP/layer-arch-contents"
+          grep -Eq '(^|/)layer-editor$' "$RUNNER_TEMP/layer-arch-contents"
+      - name: Save verified Arch build checkpoint
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
-          name: layer-arch-x86_64
-          path: |
-            dist/*.pkg.tar.zst
-            dist/*-corresponding-sources.tar.gz
-            dist/*-SHA256SUMS
+          name: layer-0.8.0-arch-x86_64
+          compression-level: 0
           if-no-files-found: error
+          path: |
+            dist/layer-recorder-0.8.0-1-x86_64.pkg.tar.zst
+            dist/layer-recorder-0.8.0-corresponding-sources.tar.gz
+            dist/layer-recorder-0.8.0-SHA256SUMS
+      - name: Build Flatpak and its matching corresponding sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- build/arch-release
+          docker image rm layer-release-arch || true
+          df -h .
+          for attempt in {1..240}; do
+            if flatpak info org.freedesktop.Sdk.Extension.llvm22//26.08 >/dev/null 2>&1 &&
+               flatpak info org.freedesktop.Sdk.Extension.rust-stable//26.08 >/dev/null 2>&1 &&
+               flatpak info org.freedesktop.Platform//26.08 >/dev/null 2>&1; then break; fi
+            if systemctl is-failed --quiet layer-build-sdk.service; then
+              sudo journalctl -u layer-build-sdk.service -n 40 --no-pager
+              exit 1
+            fi
+            sleep 5
+          done
+          python3 tools/build-flatpak.py --check
+          time -p python3 tools/build-flatpak.py --jobs 4
+          time -p python3 tools/build-flatpak-sources.py --cargo-home build/flatpak08/cargo --fetch-sdists
+          (
+            cd dist/flatpak
+            sha256sum --check SHA256SUMS
+            sha256sum --check layer-recorder-0.8.0-flatpak-corresponding-sources.tar.xz.sha256
+          )
+          flatpak install --user --noninteractive --assumeyes --bundle dist/flatpak/io.github.miruas.Layer-0.8.0-x86_64.flatpak
+          flatpak run io.github.miruas.Layer config validate
+      - name: Publish and verify GitHub Release downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          assets=(
+            dist/layer-recorder-0.8.0-1-x86_64.pkg.tar.zst
+            dist/layer-recorder-0.8.0-corresponding-sources.tar.gz
+            dist/flatpak/io.github.miruas.Layer-0.8.0-x86_64.flatpak
+            dist/flatpak/layer-recorder-0.8.0-flatpak-corresponding-sources.tar.xz
+          )
+          python3 -c 'import hashlib,pathlib,sys
+          for name in sys.argv[1:]:
+              p=pathlib.Path(name)
+              with p.open("rb") as f:
+                  print(hashlib.file_digest(f, "sha256").hexdigest(), p.name, sep="  ")
+          ' "${assets[@]}" > dist/SHA256SUMS
+          cat > "$RUNNER_TEMP/layer-release-notes" <<'NOTES'
+          Layer 0.8.0 includes the integrated Concat editor, synchronized capture trims, smart export, and a recording archive with compact and cover views.
+
+          ### Arch / CachyOS x86_64
+
+          Install the package with `sudo pacman -U ./layer-recorder-0.8.0-1-x86_64.pkg.tar.zst`, then launch Layer from the application menu or run `layer ui`. Direct KMS capture uses a compatible system GPU Screen Recorder broker.
+
+          ### Flatpak x86_64
+
+          Install the [Flathub remote](https://flathub.org/setup) if needed, then run `flatpak install --user ./io.github.miruas.Layer-0.8.0-x86_64.flatpak` and `flatpak run io.github.miruas.Layer`. See the [Flatpak guide](https://github.com/miruas/layer-recorder/blob/v0.8.0/docs/FLATPAK.md) for capture setup.
+
+          Both installers include matching corresponding source archives. Download `SHA256SUMS` to verify the files you downloaded with `sha256sum --check --ignore-missing SHA256SUMS`.
+          NOTES
+          if gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > "$RUNNER_TEMP/layer-release.json" 2>/dev/null; then
+            jq -e --arg revision "$SOURCE_SHA" '.isDraft and .targetCommitish == $revision' "$RUNNER_TEMP/layer-release.json"
+          else
+            gh release create "$RELEASE_TAG" --draft --target "$SOURCE_SHA" --title "Layer 0.8.0" --notes-file "$RUNNER_TEMP/layer-release-notes"
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${assets[@]}" dist/SHA256SUMS --clobber; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 15
+          done
+          release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$release_id/assets?per_page=100" --paginate --jq '.[] | [.name, .digest, .state] | @tsv' > "$RUNNER_TEMP/layer-remote-assets"
+          while read -r hash name; do
+            grep -Fx "$(printf '%s\tsha256:%s\tuploaded' "$name" "$hash")" "$RUNNER_TEMP/layer-remote-assets"
+          done < dist/SHA256SUMS
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease
