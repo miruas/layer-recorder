@@ -7,8 +7,11 @@ ROOT=Path(__file__).resolve().parent.parent
 
 
 def run(args,**kwargs):return subprocess.run([str(x) for x in args],check=True,**kwargs)
-def copy_tree(source,dest):
-    for raw in subprocess.check_output(['git','ls-files','-z'],cwd=source).decode().split('\0'):
+def copy_tree(source,dest,*,include_untracked=False):
+    command = ['git','ls-files','-z']
+    if include_untracked:
+        command += ['--cached','--others','--exclude-standard']
+    for raw in subprocess.check_output(command,cwd=source).decode().split('\0'):
         if not raw:continue
         file=source/raw;target=dest/raw
         if file.is_dir():copy_tree(file,target)
@@ -25,7 +28,7 @@ def main():
     if payload.exists():shutil.rmtree(payload)
     app=payload/'usr/lib/layer-recorder';app.mkdir(parents=True)
     shutil.copytree(ROOT/'katman',app/'katman',ignore=shutil.ignore_patterns('__pycache__','*.pyc'));shutil.copy2(ROOT/'run.sh',app/'run.sh')
-    for binary in ('gpu-screen-recorder','gsr-cli','layer-recorderd','layer-studio'):
+    for binary in ('gpu-screen-recorder','gsr-cli','layer-recorderd','layer-studio','layer-editor'):
         file=ROOT/'bin'/binary
         if not file.is_file():parser.error('Build native component first: '+binary)
         (app/'bin').mkdir(exist_ok=True);shutil.copy2(file,app/'bin'/binary)
@@ -38,9 +41,18 @@ def main():
     license_dir=payload/'usr/share/licenses/layer-recorder';license_dir.mkdir(parents=True)
     for name in ('LICENSE','NOTICE.md','UPSTREAM.md'):shutil.copy2(ROOT/name,license_dir/name)
     shutil.copytree(ROOT/'licenses',license_dir/'components')
+    concat_source = ROOT / 'build/native/concat/source'
+    concat_manifest = concat_source / 'src/Cargo.toml'
+    if not concat_manifest.is_file():
+        parser.error('Include the exact integrated Concat source checkout.')
+    (license_dir/'concat').mkdir()
+    for name in ('LICENSE','THIRD_PARTY_NOTICES.md','LICENSING.md'):
+        shutil.copy2(concat_source/name,license_dir/'concat'/name)
+    manifests = {component: ROOT/'native'/component/'Cargo.toml' for component in ('recorder','editor')}
+    manifests['concat'] = concat_manifest
     packages={}
-    for component in ('recorder','editor'):
-        metadata=json.loads(subprocess.check_output(['cargo','metadata','--locked','--format-version','1','--manifest-path',str(ROOT/'native'/component/'Cargo.toml')],text=True))
+    for manifest in manifests.values():
+        metadata=json.loads(subprocess.check_output(['cargo','metadata','--locked','--format-version','1','--manifest-path',str(manifest)],cwd=manifest.parent,text=True))
         for package in metadata['packages']:packages[package['id']]=package
     metadata={'packages':list(packages.values())}
     for package in metadata['packages']:
@@ -59,11 +71,11 @@ def main():
         file=payload/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_text(text);file.chmod(mode)
     write('usr/bin/layer','#!/bin/sh\nexport PYTHONPATH=/usr/lib/layer-recorder${PYTHONPATH:+:$PYTHONPATH}\nexec /usr/bin/python3 -m katman "$@"\n',0o755)
     write('usr/bin/layer-download-model','#!/bin/sh\nexport PYTHONPATH=/usr/lib/layer-recorder${PYTHONPATH:+:$PYTHONPATH}\nexec /usr/bin/python3 /usr/lib/layer-recorder/tools/download-model.py "$@"\n',0o755)
-    write('usr/share/applications/katman.desktop','[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent recording and editing\nExec=layer ui %f\nIcon=/usr/lib/layer-recorder/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=layer-recorder\n')
+    write('usr/share/applications/katman.desktop','[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent recording and editing\nExec=layer ui %f\nIcon=/usr/lib/layer-recorder/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
     write('usr/share/mime/packages/katman.xml','<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="application/x-katman-project"><comment>Layer recording project</comment><glob pattern="*.katman"/></mime-type></mime-info>\n')
     write('usr/lib/systemd/user/katman.service','[Unit]\nDescription=Layer recording service\nAfter=graphical-session.target\nPartOf=graphical-session.target\nRequisite=graphical-session.target\n\n[Service]\nEnvironment=PYTHONPATH=/usr/lib/layer-recorder\nExecStart=/usr/lib/layer-recorder/bin/layer-recorderd --root /usr/lib/layer-recorder\nWorkingDirectory=/usr/lib/layer-recorder\nRestart=on-failure\nRestartSec=3\nTimeoutStopSec=120\n\n[Install]\nWantedBy=graphical-session.target\n')
     # Never install host preferences or start captures as a package side effect.
-    dependencies=['python>=3.12','python-pillow','zenity','python-numpy','python-opencv','ffmpeg','gpu-screen-recorder','pipewire','libpulse','fontconfig','noto-fonts','libnotify','libglvnd','libva','libdrm','libx11','libxrandr','libxfixes','libxdamage','libxcomposite','libxi','libxcursor','dbus','pango','libdecor']
+    dependencies=['python>=3.12','python-pillow','zenity','python-numpy','python-opencv','ffmpeg','gpu-screen-recorder','pipewire','libpulse','fontconfig','noto-fonts','libnotify','libglvnd','libva','libdrm','libx11','libxrandr','libxfixes','libxdamage','libxcomposite','libxi','libxcursor','dbus','pango','libdecor','alsa-lib','vulkan-icd-loader']
     sonames=set()
     for file in app.rglob('*'):
         if not file.is_file() or file.read_bytes()[:4]!=b'\x7fELF':continue
@@ -80,7 +92,7 @@ pkgrel=1
 pkgdesc='GPLv3 GPU Screen Recorder fork with native multitrack editor'
 arch=('x86_64')
 url='https://github.com/miruas/layer-recorder'
-license=('GPL-3.0-only')
+license=('GPL-3.0-only' 'AGPL-3.0-or-later')
 depends=({' '.join(shlex.quote(x) for x in dependencies)})
 options=('!debug' '!strip')
 package() {{ cp -a "$startdir/payload/." "$pkgdir/"; }}
@@ -98,12 +110,22 @@ package() {{ cp -a "$startdir/payload/." "$pkgdir/"; }}
         source=ROOT/'build/native'/component/'source'
         if source.exists():copy_tree(source,sources/'external'/component)
         elif component=='whisper' and args.speech_binary:parser.error('Include the exact speech source checkout when distributing its executable.')
+    copy_tree(concat_source,sources/'external/concat',include_untracked=True)
+    lock=json.loads((ROOT/'packaging/native-lock.json').read_text())['concat']
+    (sources/'external/concat/.layer-source.json').write_text(json.dumps({
+        'revision':lock['revision'], 'patch_sha256':hashlib.sha256((ROOT/lock['patch']).read_bytes()).hexdigest(),
+    }))
     # Rust dependencies are statically linked: ship their exact sources and original license texts.
-    for component in ('recorder','editor'):
+    for component,manifest in manifests.items():
         vendor=work/('rust-vendor-'+component);shutil.rmtree(vendor,ignore_errors=True)
-        run(['cargo','vendor','--locked','--manifest-path',ROOT/'native'/component/'Cargo.toml',vendor],stdout=subprocess.DEVNULL)
-        crate=sources/'layer-recorder/native'/component;shutil.copytree(vendor,crate/'vendor')
-        (crate/'.cargo').mkdir(exist_ok=True);(crate/'.cargo/config.toml').write_text('[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n')
+        config=run(['cargo','vendor','--locked','--manifest-path',manifest,vendor],
+                   cwd=manifest.parent,capture_output=True,text=True).stdout
+        crate=(sources/'external/concat/src' if component=='concat' else sources/'layer-recorder/native'/component)
+        shutil.copytree(vendor,crate/'vendor')
+        cargo_config=crate/'.cargo/config.toml'
+        cargo_config.parent.mkdir(exist_ok=True)
+        existing=cargo_config.read_text() if cargo_config.is_file() else ''
+        cargo_config.write_text(existing+'\n'+config.replace('directory = "'+str(vendor)+'"', 'directory = "vendor"'))
     archive=out/f'layer-recorder-{version}-corresponding-sources.tar.gz'
     with tarfile.open(archive,'w:gz') as tar:tar.add(sources,arcname=f'layer-recorder-{version}-sources')
     package=out/f'layer-recorder-{version}-1-x86_64.pkg.tar.zst'

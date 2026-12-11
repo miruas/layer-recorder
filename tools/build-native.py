@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """Build the in-tree recorder and pinned optional helpers locally. Never replaces system binaries."""
-import argparse,json,shutil,subprocess,os,shlex,hashlib
+import argparse,json,shutil,subprocess,os,shlex,hashlib,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 
@@ -9,14 +9,75 @@ ROOT=Path(__file__).resolve().parent.parent
 def run(*args,cwd=None,env=None):subprocess.run([str(a) for a in args],cwd=cwd,env=env,check=True)
 
 
+def layer_editor(prepare_only):
+    spec = json.loads((ROOT / "packaging/native-lock.json").read_text())["concat"]
+    patch = ROOT / spec["patch"]
+    source = Path(os.environ.get("LAYER_CONCAT_SOURCE", ROOT / "build/native/concat/source")).resolve()
+    if not source.exists():
+        source.parent.mkdir(parents=True, exist_ok=True)
+        run("git", "clone", "--depth", "1", "--branch", spec["tag"], spec["url"], source)
+    if (source / ".git").exists():
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+        if revision != spec["revision"]:
+            raise SystemExit(f"Concat checkout is not the pinned revision: {source}")
+    else:
+        manifest = source / ".layer-source.json"
+        metadata = json.loads(manifest.read_text()) if manifest.is_file() else {}
+        if metadata.get("revision") != spec["revision"] or metadata.get("patch_sha256") != hashlib.sha256(patch.read_bytes()).hexdigest():
+            raise SystemExit(f"Unverified Concat source snapshot: {source}")
+    applied = subprocess.run(["git", "apply", "--reverse", "--check", patch], cwd=source,
+                             capture_output=True).returncode == 0
+    if not applied:
+        run("git", "apply", "--check", patch, cwd=source)
+        run("git", "apply", patch, cwd=source)
+    if prepare_only:
+        print(f"Verified Layer editor source: {source}")
+        return
+    profile = os.environ.get("LAYER_EDITOR_PROFILE", "quick")
+    if profile not in ("quick", "app"):
+        raise SystemExit("LAYER_EDITOR_PROFILE must be quick or app.")
+    workspace = source / "src"
+    environment = os.environ.copy()
+    if environment.get("LAYER_EDITOR_REMAP") == "1":
+        cargo_home = Path(environment.get("CARGO_HOME", Path.home() / ".cargo"))
+        flags = [f"--remap-path-prefix={source}=/concat", f"--remap-path-prefix={cargo_home}=/cargo"]
+        environment["RUSTFLAGS"] = " ".join([environment.get("RUSTFLAGS", ""), *flags]).strip()
+        map_source = f"-ffile-prefix-map={source}=/concat"
+        for key in ("CFLAGS", "CXXFLAGS"):
+            environment[key] = " ".join([environment.get(key, ""), map_source]).strip()
+    run("cargo", "build", "--locked", "--profile", profile, "-p", "concat", "--bin", "concat",
+        cwd=workspace, env=environment)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", workspace / "target"))
+    if not target.is_absolute():
+        target = workspace / target
+    binary = target / profile / "concat"
+    bin_dir = Path(os.environ.get("LAYER_EDITOR_BIN_DIR", ROOT / "bin"))
+    bin_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".editor-", dir=bin_dir) as stage:
+        staged = Path(stage) / "layer-editor"
+        shutil.copy2(binary, staged)
+        staged.replace(bin_dir / "layer-editor")
+    print(f"Built Layer's integrated editor at {bin_dir / 'layer-editor'}.")
+
+
+
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('component',choices=['recorder','editor','gpu-screen-recorder','gsr-ui','whisper']);parser.add_argument('--reuse',action='store_true');parser.add_argument('--prepare-only',action='store_true',help='fetch and verify pinned helper sources without compiling');parser.add_argument('--prefix',type=Path);parser.add_argument('--destdir',type=Path);args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('component',choices=['recorder','editor','layer-editor','gpu-screen-recorder','gsr-ui','whisper']);parser.add_argument('--reuse',action='store_true');parser.add_argument('--prepare-only',action='store_true',help='fetch and verify pinned helper sources without compiling');parser.add_argument('--prefix',type=Path);parser.add_argument('--destdir',type=Path);args=parser.parse_args()
+    if args.component == 'layer-editor':
+        layer_editor(args.prepare_only)
+        return
     if args.component in ('recorder','editor'):
         crate=ROOT/'native'/args.component;binary='layer-recorderd' if args.component=='recorder' else 'layer-studio'
         if not shutil.which('cargo'):parser.error('Install Rust/Cargo to build the capture core.')
-        env=os.environ.copy();cargo_home=Path(env.get('CARGO_HOME',Path.home()/'.cargo'));env['RUSTFLAGS']=env.get('RUSTFLAGS','')+' --remap-path-prefix='+str(ROOT)+'=. --remap-path-prefix='+str(cargo_home)+'=/cargo'
+        env = os.environ.copy()
+        cargo_home = Path(env.get('CARGO_HOME', Path.home()/'.cargo'))
+        flags = env.get('CARGO_ENCODED_RUSTFLAGS')
+        rustflags = flags.split('\x1f') if flags else env.get('RUSTFLAGS', '').split()
+        rustflags += [f'--remap-path-prefix={ROOT}=.', f'--remap-path-prefix={cargo_home}=/cargo']
+        env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(rustflags)
         run('cargo','build','--locked','--release','--manifest-path',crate/'Cargo.toml',cwd=crate,env=env)
-        (ROOT/'bin').mkdir(exist_ok=True);shutil.copy2(crate/'target/release'/binary,ROOT/'bin'/binary);return
+        target = crate / Path(env.get('CARGO_TARGET_DIR', 'target'))
+        (ROOT/'bin').mkdir(exist_ok=True);shutil.copy2(target/'release'/binary,ROOT/'bin'/binary);return
     required=['git']+([] if args.prepare_only else ['cmake'] if args.component=='whisper' else ['meson','ninja'])
     missing=[tool for tool in required if not shutil.which(tool)]
     if missing:parser.error('Missing build tools: '+', '.join(missing))

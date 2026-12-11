@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Install user-local launchers/services; never copy host configuration into source."""
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -19,6 +20,30 @@ def systemd_quote(value):
     return '"'+value.replace('\\','\\\\').replace('"','\\"').replace('%','%%')+'"'
 
 
+def desktop_quote(value):
+    quoted = str(value).replace("%", "%%")
+    for char in ('\\', '"', '`', '$'):
+        quoted = quoted.replace(char, '\\' + char)
+    return '"' + quoted.replace('\\', '\\\\') + '"'
+
+
+def build_components():
+    command = [sys.executable, str(ROOT / "tools/build-native.py")]
+    for component in ("gpu-screen-recorder", "recorder"):
+        subprocess.run([*command, component], cwd=ROOT, check=True)
+    editor_env = os.environ.copy()
+    if "LAYER_CONCAT_SOURCE" not in editor_env:
+        # Each patch gets a pristine pinned source tree. Keep Cargo artifacts
+        # across updates without reapplying patches to an older checkout.
+        cache = ROOT / "build/native/concat/install"
+        spec = json.loads((ROOT / "packaging/native-lock.json").read_text())["concat"]
+        patch = (ROOT / spec["patch"]).read_bytes()
+        version = hashlib.sha256(spec["revision"].encode() + patch).hexdigest()
+        editor_env["LAYER_CONCAT_SOURCE"] = str(cache / version / "source")
+        editor_env.setdefault("CARGO_TARGET_DIR", str(cache / "target"))
+    subprocess.run([*command, "layer-editor"], cwd=ROOT, env=editor_env, check=True)
+
+
 def write(path,text,executable=False):
     path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
     if executable:path.chmod(0o755)
@@ -27,6 +52,7 @@ def write(path,text,executable=False):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--uninstall',action='store_true');parser.add_argument('--enable',action='store_true',help='Enable capture service at graphical login')
+    parser.add_argument('--build', action='store_true', help='Build the recorder and integrated editor before installing')
     parser.add_argument('--start',action='store_true',help='Start the service now; never restart an existing capture')
     parser.add_argument('--overlay',action='store_true',help='Install the locally built GSR overlay override; do not restart GSR')
     parser.add_argument('--gsr-service',default='gsr-ui.service');parser.add_argument('--library');parser.add_argument('--profile',choices=['auto','nvidia','amd','intel'],default='auto')
@@ -41,6 +67,7 @@ def main():
     def owned(file):
         return str(ROOT) in file.read_text() or (file==files[3] and '<comment>Layer recording project</comment>' in file.read_text())
     if args.uninstall:
+        if args.build:parser.error('Use --build to install, or --uninstall to remove the launchers.')
         result=systemctl('is-active','katman.service')
         if result.returncode==0:parser.error('Stop/save active capture with layer shutdown before uninstalling.')
         for file in files+[dropin]:
@@ -59,11 +86,16 @@ def main():
         if not binary.is_file():parser.error('Build the overlay with tools/build-native.py gsr-ui first.')
         if not (config/('systemd/user/'+args.gsr_service)).exists():parser.error('The specified user GSR service does not exist. Install/start GSR separately first.')
         if dropin.exists() and not owned(dropin):parser.error('An unrelated GSR override already exists.')
+    if args.build:
+        try:
+            build_components()
+        except subprocess.CalledProcessError as error:
+            parser.error(f'Native build failed (exit {error.returncode}). See docs/INSTALLATION.md for build dependencies.')
     launch=str(ROOT/'run.sh');interpreter=sys.executable
     launcher='#!/bin/sh\n# Layer launcher\nexport LAYER_PYTHON='+shlex.quote(interpreter)+'\nexec '+shlex.quote(launch)+' "$@"\n'
     write(files[0],launcher,True);write(files[1],launcher,True)
-    desktop_exec='"'+launch.replace('\\','\\\\').replace('"','\\"').replace('%','%%')+'"'
-    write(files[2],f'[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent-source recording and editing\nExec={desktop_exec} ui %f\nIcon={ROOT}/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=layer-recorder\n')
+    desktop_exec = 'env ' + desktop_quote('LAYER_PYTHON=' + interpreter) + ' ' + desktop_quote(launch)
+    write(files[2],f'[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent-source recording and editing\nExec={desktop_exec} ui %f\nIcon={ROOT}/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
     write(files[3],'<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="application/x-katman-project"><comment>Layer recording project</comment><glob pattern="*.katman"/></mime-type></mime-info>\n')
     write(unit,f'''[Unit]
 Description=Layer multi-source recording service
@@ -105,7 +137,7 @@ WantedBy=graphical-session.target
             subprocess.run([interpreter,'-m','katman','autostart'],env=env,cwd=ROOT,check=True,timeout=30)
     for command,path in [('update-desktop-database',data/'applications'),('update-mime-database',data/'mime')]:
         if __import__('shutil').which(command):subprocess.run([command,str(path)],capture_output=True)
-    print('Layer installed. Add ~/.local/bin to PATH. Existing settings and desktop hotkeys were preserved.')
+    print('Layer installed. Open Layer from your app menu or run ~/.local/bin/layer ui.')
     if args.overlay:print('Overlay override installed. Restart your GSR service only after saving/stopping its capture.')
 
 if __name__=='__main__':main()

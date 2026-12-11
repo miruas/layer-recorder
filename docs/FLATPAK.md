@@ -1,6 +1,6 @@
 # Flatpak build and installation
 
-The Flatpak recipe packages the native Rust library/editor, Rust recorder core,
+The Flatpak recipe packages Layer’s Concat-based editor, the legacy editor, the Rust recorder core,
 the pinned Layer GSR fork, the patched GSR overlay, and headless media workers in
 one Freedesktop runtime. The host does not need the same Python, FFmpeg, Qt or
 C library versions as the build machine. Qt is not used by the Layer interface.
@@ -74,7 +74,8 @@ flatpak remote-add --user --if-not-exists flathub \
 flatpak install --user flathub \
   org.freedesktop.Sdk//26.08 \
   org.freedesktop.Platform//26.08 \
-  org.freedesktop.Sdk.Extension.rust-stable//26.08
+  org.freedesktop.Sdk.Extension.rust-stable//26.08 \
+  org.freedesktop.Sdk.Extension.llvm22//26.08
 python3 tools/build-flatpak.py --check
 ```
 
@@ -186,15 +187,17 @@ python3 tools/build-flatpak-sources.py \
 ```
 
 The command verifies the binary's clean-commit manifest, preserves exact helper
-snapshots and patches, vendors both locked Rust crates, and includes original
+snapshots and patches, vendors the locked Rust workspaces, and includes original
 verified dependency archives plus Python source distributions. The output has a
 source manifest, per-file hashes, rebuilding instructions and a separate checksum.
-It contains no recordings, user settings, speech weights or compiled application.
+Concat’s pinned model and voice assets are included because its build embeds them.
+User recordings, settings, downloaded model weights and compiled applications
+are excluded.
 Only explicitly reviewed non-Linux binary fixtures are omitted from vendored
 crates, with every omission and checksum change documented. `--development`
 creates an explicitly marked private QA archive; do not publish it as a release.
 
 Publish the matching `.flatpak`, corresponding-source `.tar.xz`, and checksums
-together. The recipe records the runtime, SDK and Rust extension commits as
+together. The recipe records the runtime, SDK and SDK extension commits as
 separately distributed platform components. The included `REBUILD.md` explains
 restoring the helper snapshots and offline Rust source configuration.

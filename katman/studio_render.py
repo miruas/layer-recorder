@@ -285,10 +285,20 @@ def compile_graph(folder,project,model,tmp,options=None,window=None,frame=False)
                 static_size=(max(2,math.trunc(float(number(static_w))*float(number(factor)))),max(2,math.trunc(float(number(static_h))*float(number(factor)))))
             filters='format=rgba'
             identity=static_size==size and not ann.get('keys',{}).get('opacity') and ann.get('opacity',1)==1
-            if not (optimize and identity):filters+=f',scale={static_size[0]}:{static_size[1]}:eval=init' if static_size else f",scale=w='{aw}':h='{ah}':eval=frame"
+            size_filter = ''
+            if not (optimize and identity):
+                size_filter = (f',scale={static_size[0]}:{static_size[1]}:eval=init' if static_size
+                               else f",scale=w='{aw}':h='{ah}':eval=frame")
             if ann.get('keys',{}).get('opacity'):
-                alpha=curve(ann,'opacity',local.replace('t','T'),1);filters+=f",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"
-            elif ann.get('opacity',1)!=1:filters+=f",colorchannelmixer=aa={number(ann['opacity'])}"
+                alpha = curve(ann, 'opacity', local.replace('t', 'T'), 1)
+                # FFmpeg's geq requires fixed input dimensions. Apply the
+                # uniform alpha ramp to the original sprite before resizing it.
+                filters += f",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"
+                filters += size_filter
+            else:
+                filters += size_filter
+                if ann.get('opacity', 1) != 1:
+                    filters += f",colorchannelmixer=aa={number(ann['opacity'])}"
             graph.append(f'[{idx}:v]{filters}[{tag}image]')
             graph.append(f"[{video}][{tag}image]overlay=x='{x}':y='{y}':enable='{enable}':eof_action=pass[{tag}]");video=tag
     if model.get('subtitles') and not options.get('audio_only'):

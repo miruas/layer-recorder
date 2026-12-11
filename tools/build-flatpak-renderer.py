@@ -15,7 +15,7 @@ INPUTS={
  'libass':('https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz','2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc','libass-0.17.5'),
  'x265':('https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz','a31699c6a89806b74b0151e5e6a7df65de4b49050482fe5ebf8a4379d7af8f29','x265_4.1/source'),
  'vidstab':('https://github.com/georgmartius/vid.stab/archive/refs/tags/v1.1.1.tar.gz','9001b6df73933555e56deac19a0f225aae152abbc0e97dc70034814a1943f3d4','vid.stab-1.1.1'),
- 'aom':('https://aomedia.googlesource.com/aom/+archive/refs/tags/v3.15.3.tar.gz','6b2b5f61565055677b0dd296c245b4caec286a2111e8bdf6a6ef02d73c58f773','aom-3.15.3-source'),
+ 'aom':('https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz','12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04','libaom-3.15.3'),
 }
 
 
@@ -38,8 +38,7 @@ def main():
   if hashlib.sha256(archive.read_bytes()).hexdigest()!=digest:raise RuntimeError('Renderer dependency checksum mismatch: '+name)
   source=work/directory
   if not source.exists():
-   target=source if name=='aom' else work;target.mkdir(exist_ok=True)
-   with tarfile.open(archive) as tar:tar.extractall(target,filter='data')
+   with tarfile.open(archive) as tar:tar.extractall(work,filter='data')
   if name=='x265':
    cmake=source/'CMakeLists.txt';content=cmake.read_text()
    updated=content.replace('cmake_policy(SET CMP0025 OLD)','cmake_policy(SET CMP0025 NEW)').replace('cmake_policy(SET CMP0054 OLD)','cmake_policy(SET CMP0054 NEW)')
@@ -81,8 +80,9 @@ def main():
  if deps_changed:
   for name in ('ffmpeg','ffprobe','ffmpeg_g','ffprobe_g'):(build/name).unlink(missing_ok=True)
  run('make','-j'+jobs,'ffmpeg','ffprobe',cwd=build)
+ bin_dir=Path('/app/bin');bin_dir.mkdir(parents=True,exist_ok=True)
  for name in ('ffmpeg','ffprobe'):
-  destination=Path('/app/bin')/name;shutil.copy2(build/name,destination)
+  destination=bin_dir/name;shutil.copy2(build/name,destination)
   run('strip','--strip-unneeded',destination)
  # Fail the build before packaging if editor-critical capabilities are missing.
  for argument,required in [('-filters',{'ass','drawtext','vidstabdetect','vidstabtransform','loudnorm','overlay','geq','xfade','astats','ametadata'}),('-encoders',{'png','libx264','libx265','libaom-av1','h264_nvenc','hevc_nvenc','h264_vaapi','hevc_vaapi','av1_vaapi'}),('-decoders',{'png','mjpeg','webp'})]:

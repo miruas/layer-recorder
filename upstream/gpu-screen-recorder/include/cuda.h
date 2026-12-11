@@ -46,6 +46,16 @@ typedef enum CUmemorytype_enum {
     CU_MEMORYTYPE_UNIFIED = 0x04     /**< Unified device or host memory */
 } CUmemorytype;
 
+// FFmpeg 9.1 embeds this CUDA descriptor in AVCUDAFramesContext.
+typedef struct CUDA_ARRAY3D_DESCRIPTOR_st {
+    size_t Width;
+    size_t Height;
+    size_t Depth;
+    unsigned int Format;
+    unsigned int NumChannels;
+    unsigned int Flags;
+} CUDA_ARRAY3D_DESCRIPTOR;
+
 typedef struct CUDA_MEMCPY2D_st {
     size_t srcXInBytes;         /**< Source X in bytes */
     size_t srcY;                /**< Source Y */

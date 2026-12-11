@@ -108,7 +108,7 @@ def load_project(path):
     if path.is_dir():
         path /= "project.katman"
     p = json.loads(path.read_text())
-    if p.get("format") != "katman" or p.get("version") != 1:
+    if not isinstance(p, dict) or p.get("format") != "katman" or p.get("version") != 1:
         raise ValueError("This project format is not supported.")
     for source in p["sources"]:
         media = (path.parent / source["file"]).resolve()

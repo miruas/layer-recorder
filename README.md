@@ -1,12 +1,27 @@
 # Layer — GPU Screen Recorder fork
 
-A **GPL-3.0-only source fork of GPU Screen Recorder**, with a native independent-track editor. The original recorder is developed by dec05eba; its source, copyright notices and Git history are preserved here. See [upstream provenance and fork changes](UPSTREAM.md).
+A **GPL-3.0-only source fork of GPU Screen Recorder**, with independent-track capture and Concat editing. The original recorder is developed by dec05eba; its source, copyright notices and Git history are preserved here. See [upstream provenance and fork changes](UPSTREAM.md).
 
-Layer is a native Linux recorder and independent-track video editor. Capture displays and application audio separately, keep the last minute or five minutes in RAM, then decide which screens and sounds belong in the final video.
+Layer is a native Linux recorder with a recording library and a Concat editor integration. Capture displays and application audio separately, keep the last minute or five minutes in RAM, then decide which screens and sounds belong in the final video.
 
-Layer supports NVIDIA NVENC and AMD/Intel VA-API paths. The library and editor share one native Rust window; no browser or Qt runtime is required. A **Rust GSR-only core** supervises capture. GSR discovers sources; Hyprland, Sway and X11 metadata are optional adapters. Other desktop/session paths have explicit verification limits in the [compatibility matrix](docs/GSR_COMPATIBILITY.md).
+Layer supports NVIDIA NVENC and AMD/Intel VA-API paths. The Layer desktop hosts its recording library and the Concat editing engine in one native window. A **Rust GSR-only core** supervises capture. GSR discovers sources; Hyprland, Sway and X11 metadata are optional adapters. Other desktop/session paths have explicit verification limits in the [compatibility matrix](docs/GSR_COMPATIBILITY.md).
 
 [GSR features, Layer gaps and Hyprland separation](docs/GSR_COMPATIBILITY.md)
+
+## Install from GitHub
+
+On Arch or CachyOS, install the [system prerequisites](docs/INSTALLATION.md#arch--cachyos), then run:
+
+```sh
+git clone https://github.com/miruas/layer-recorder.git
+cd layer-recorder
+./install.sh
+~/.local/bin/layer ui
+```
+
+The first run builds the recorder and Concat editor from source. It installs a user-local launcher and adds **Layer** to your desktop application menu. Keep the checkout in place. To update, run `git pull --ff-only` and `./install.sh` again. Use `./install.sh --enable` to opt into service startup at graphical login.
+
+Other Linux distributions can use the [Flatpak installation guide](docs/FLATPAK.md). See [installation](docs/INSTALLATION.md) for capture permissions and troubleshooting.
 
 ## GPU support
 
@@ -29,13 +44,8 @@ See [GPU support and driver setup](docs/GPU_SUPPORT.md) for profiles, limitation
 - Configurable **RAM replay ring**, with separate short/long save presets (60 and 300 seconds by default). Normal recording and replay can run together.
 - Time-window source filtering: retired or genuinely silent application streams are omitted from new saves; microphone tracks remain available.
 - Readable audio roles such as **Discord — Voice chat**, **Discord — Media** and **Notifications**, when exposed separately by PipeWire.
-- Recording library and native Studio with independent video/audio tracks, move/trim/split, snapping, zoom, multi-selection, copy/paste, undo/redo and source-preserving append/overlay imports.
-- Display composition, source/canvas crop, transforms and keyframes, layout presets, opacity, borders, color controls, LUTs and stabilization.
-- Timed titles, editable drawings, blackout/blur/pixelation and optical-flow privacy tracking.
-- SRT import/export and optional **offline** automatic subtitles with whisper.cpp.
-- Independent audio gain/keyframes, fades, denoise, normalization and microphone voiceover.
-- Variable speed segments, reverse/freeze, proxies, rendered audiovisual preview and frame stepping.
-- Configurable video, audio-only, batch and PNG exports. Original recording files are preserved.
+- A single Layer window for the recording library and the [Concat](https://github.com/jub0t/Concat)-based editor. Preview, trim, split, effects and export are handled by its upstream engine.
+- Explicit access to the legacy Layer editor for older projects with Layer-only effects and captions.
 - Optional GSR Alt+Z integration with mirrored record/replay shortcuts. Normal save successes remain silent; errors stay visible.
 
 ## Download and install
@@ -56,36 +66,6 @@ layer ui
 
 The **Recording settings** button opens the bundled normal GSR replay settings. GSR owns codec, capture quality, frame rate, replay durations and shared shortcuts. The patched GSR global settings also provide **Open Layer editor**, default Meta+Alt+Z. Unrelated GSR preferences are preserved.
 
-## Source quick start
-
-For a distribution-independent build, follow the Flatpak guide. Native source builds need Python 3.12+, stable Rust, FFmpeg and GSR development libraries. PipeWire enables independent application roles; PulseAudio device capture is available without it. Capture helpers target current FFmpeg APIs; see [installation](docs/INSTALLATION.md) for exact dependencies and other distributions.
-
-```sh
-git clone https://github.com/miruas/layer-recorder.git
-cd layer-recorder
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e . meson ninja
-python tools/build-native.py gpu-screen-recorder
-python tools/build-native.py recorder
-python tools/build-native.py editor
-python install.py --profile auto --enable
-```
-
-Add `~/.local/bin` to your session's PATH. Keep the checkout and virtual environment at their installed locations.
-
-```sh
-layer doctor
-layer ui
-layer replay
-layer save-1
-layer save-5
-```
-
-Saving before the ring fills includes the footage available since capture started. Saved clips go to `~/Videos/Layer` by default. No personal settings, recordings or speech models are distributed. Compiled installable packages are published as release assets; Git tracks source and documentation. The original public upstream color-space documentation figure is retained with a verified provenance hash.
-
-For AMD or Intel, choose `--profile amd` or `--profile intel` on a fresh install, or edit the existing configuration. Existing settings are never overwritten by reinstalling.
-
 ## Configuration
 
 Preferences live in `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. The compatible internal name and `.katman` project extension are retained.
@@ -97,7 +77,7 @@ Preferences live in `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. The co
 - [JSON schema](examples/settings.schema.json)
 - [Every setting explained](docs/CONFIGURATION.md)
 - [Advanced GSR CLI compatibility](docs/GSR_CLI.md)
-- [Quick export and encoding speed](docs/FAST_EXPORT.md)
+- [Legacy Layer export and encoding speed](docs/FAST_EXPORT.md)
 
 ```sh
 layer config show
@@ -110,7 +90,7 @@ layer config init --profile amd
 
 ## Recording, editing and shortcuts
 
-Enable replay, record normally, or use the optional desktop bindings. Select a saved recording in the library to edit it in the same window. Toggle tracks to exclude a screen or sound, then export an ordinary video file.
+Enable replay, record normally, or use the optional desktop bindings. Select a recording to open the timeline in the same Layer window with its original source timing and separate audio tracks. Use **Recordings** to return to the library.
 
 [Recording and editor guide](docs/USAGE.md) · [Optional GSR menu and hotkey integration](docs/INTEGRATION.md) · [Suggested Hyprland bindings](examples/hyprland.conf)
 
@@ -134,4 +114,4 @@ python tools/check-public-tree.py
 
 Hardware tests are opt-in. CI exercises Python versions, portable media tests, GPU profile validation, native settings and package builds. [Testing details and verification boundaries](docs/TESTING.md) distinguish real hardware checks from command-planning tests.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Licenses and upstream components](NOTICE.md)
+[Contributing](CONTRIBUTING.md) · [Agent instructions](AGENTS.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Licenses and upstream components](NOTICE.md)

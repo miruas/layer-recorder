@@ -14,11 +14,13 @@ python3 -m venv .venv
 python -m pip install -e . meson ninja
 python tools/build-native.py gpu-screen-recorder
 python tools/build-native.py recorder
-python tools/build-native.py editor
+python tools/build-native.py layer-editor
 python tools/build-native.py gsr-ui
 python tools/build-native.py whisper
 python install.py --profile auto --enable
 ```
+
+The default launcher uses the integrated editor. Install its [build prerequisites](INSTALLATION.md#integrated-editor) before running the block above. To build the optional legacy editor for projects that still need it, also run `python tools/build-native.py editor` and launch with `layer ui --legacy-editor`.
 
 The first builds require internet access. `--reuse` rebuilds an existing source checkout without recloning or applying a patch twice. `--prefix` and `--destdir` control the GSR overlay's embedded resource prefix and staged installation. Do not move that overlay to a different prefix without rebuilding it. Builds do not replace system GSR binaries or grant privileges. A compatible distribution-installed KMS broker is required for direct capture.
 

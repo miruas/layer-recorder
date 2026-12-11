@@ -1,5 +1,21 @@
 # Quick original-video export
 
+## Integrated Layer editor
+
+In **Export**, turn on **Keep source video bitrate when possible**. Use the
+source codec (H.264 or HEVC), resolution and frame rate. For one continuous,
+full-frame SDR clip at the start of the timeline, Layer can copy the original
+video packets. Between keyframes it encodes the short leading portion and
+copies the rest. The regular Concat mixer still handles independent audio
+tracks, fades and timing.
+
+Layer checks the source format and verifies the resulting video timestamps
+against the timeline before using the copy. It uses the normal renderer when
+a cut needs compositing or conversion, the next keyframe is too far away, or
+packet verification fails. The rendered fallback uses the chosen export settings.
+
+## Legacy editor and CLI
+
 Open **Export** and select **Quick export · copy original video** for an eligible
 recording. Video packets are remuxed by the native Rust export worker; no video
 decoder, compositor or encoder runs. Source resolution, frame rate, codec and
