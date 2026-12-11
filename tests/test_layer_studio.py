@@ -85,3 +85,14 @@ class LayerStudio(unittest.TestCase):
             self.assertEqual(argv, [str(binary), "--project", str(recording)])
             self.assertEqual(environment["LAYER_STUDIO_ROOT"], str(root))
             self.assertEqual(environment["LAYER_STUDIO_SOCKET"], str(root / "layer-editor.sock"))
+
+    def test_hyprland_launcher_reports_focus_only_when_a_window_is_found(self):
+        from subprocess import CompletedProcess
+
+        with patch.object(ui, "hyprland_available", return_value=True):
+            for response, focused in (("ok", True), ("warning: window not found", False)):
+                with self.subTest(response=response), patch.object(
+                    ui.subprocess, "run", return_value=CompletedProcess([], 0, response, "")
+                ) as run:
+                    self.assertIs(ui.focus_editor(), focused)
+                    self.assertEqual(run.call_count, 1 if focused else 2)

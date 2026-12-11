@@ -1222,10 +1222,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..aa360f3
+index 0000000..d1eb707
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,325 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1416,6 +1416,17 @@ index 0000000..aa360f3
 +    dispatch("recordings", None, publish_library);
 +}
 +
++fn recording_date(value: &str) -> String {
++    // The archive sort uses the full timestamp. The row only needs the
++    // recording's local date and minute.
++    let display = if value.as_bytes().get(10) == Some(&b'T') {
++        value.get(..16).unwrap_or(value)
++    } else {
++        value
++    };
++    display.replace('T', " ")
++}
++
 +fn publish_library(app: App, library: Library) {
 +    app.set_layer_folder(library.folder.into());
 +    let rows = library
@@ -1425,7 +1436,7 @@ index 0000000..aa360f3
 +            path: row.path.into(),
 +            name: row.name.into(),
 +            details: row.details.into(),
-+            created: row.created.replace('T', " ").into(),
++            created: recording_date(&row.created).into(),
 +        })
 +        .collect::<Vec<_>>();
 +    app.set_layer_recordings(ModelRc::new(VecModel::from(rows)));
@@ -1808,14 +1819,16 @@ index 3581419..97a1e10 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..e3ea3a6
+index 0000000..d7544d6
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,178 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
-+import { Button, ScrollView } from "std-widgets.slint";
++import { Button as KeyboardButton, ScrollView } from "std-widgets.slint";
 +import { Theme } from "theme/theme.slint";
++import { Glyph, Icon } from "icons.slint";
++import { Button } from "primitives/modal.slint";
 +
 +export struct LayerRecording {
 +    path: string,
@@ -1836,69 +1849,153 @@ index 0000000..e3ea3a6
 +    callback capture(string);
 +
 +    background: Theme.page;
++
 +    VerticalLayout {
-+        padding: 24px;
-+        spacing: 12px;
-+        Text {
-+            text: "Layer recordings";
-+            color: Theme.fg;
-+            font-size: 24px;
-+            font-weight: 700;
-+        }
++        padding-left: 32px;
++        padding-right: 32px;
++        padding-top: 26px;
++        padding-bottom: 20px;
++        spacing: 16px;
++
 +        HorizontalLayout {
-+            spacing: 8px;
-+            Button { text: "Record / Stop"; enabled: !root.busy; clicked => { root.capture("record"); } }
-+            Button { text: "Toggle replay"; enabled: !root.busy; clicked => { root.capture("replay"); } }
-+            Button { text: "Save short replay"; enabled: !root.busy; clicked => { root.capture("save-1"); } }
-+            Button { text: "Save long replay"; enabled: !root.busy; clicked => { root.capture("save-5"); } }
-+            Button { text: "Capture settings"; enabled: !root.busy; clicked => { root.capture("capture-settings"); } }
-+            Rectangle { horizontal-stretch: 1; }
-+        }
-+        HorizontalLayout {
-+            spacing: 8px;
-+            Button { text: "Open project…"; enabled: !root.busy; clicked => { root.pick-recording(); } }
-+            Button { text: "Library folder…"; enabled: !root.busy; clicked => { root.pick-folder(); } }
-+            Button { text: "Refresh"; enabled: !root.busy; clicked => { root.refresh(); } }
-+            Text {
-+                text: root.folder;
-+                color: Theme.fg-muted;
-+                overflow: elide;
-+                vertical-alignment: center;
++            spacing: 16px;
++            VerticalLayout {
++                spacing: 4px;
 +                horizontal-stretch: 1;
++                Text {
++                    text: "Recordings";
++                    color: Theme.fg;
++                    font-family: Theme.font;
++                    font-size: Theme.fs-display;
++                    font-weight: Theme.weight-title;
++                }
++                if root.folder != "": Text {
++                    text: root.folder;
++                    color: Theme.fg-muted;
++                    font-family: Theme.font-technical;
++                    font-size: Theme.fs-lg;
++                    overflow: elide;
++                    min-width: 0px;
++                }
++            }
++            VerticalLayout {
++                alignment: center;
++                width: 168px;
++                Button {
++                    label: "Open project…";
++                    glyph: Glyph.folder;
++                    primary: true;
++                    large: true;
++                    enabled: !root.busy;
++                    clicked => { root.pick-recording(); }
++                }
 +            }
 +        }
++
++        Rectangle {
++            background: Theme.panel;
++            border-color: Theme.line;
++            border-width: 1px;
++            border-radius: Theme.r-lg;
++            min-height: 54px;
++            HorizontalLayout {
++                alignment: start;
++                padding: 12px;
++                spacing: 7px;
++                Button { label: "Record / Stop"; enabled: !root.busy; clicked => { root.capture("record"); } }
++                Button { label: "Toggle replay"; enabled: !root.busy; clicked => { root.capture("replay"); } }
++                Button { label: "Save short replay"; ghost: true; enabled: !root.busy; clicked => { root.capture("save-1"); } }
++                Button { label: "Save long replay"; ghost: true; enabled: !root.busy; clicked => { root.capture("save-5"); } }
++                Button { label: "Capture settings"; ghost: true; enabled: !root.busy; clicked => { root.capture("capture-settings"); } }
++            }
++        }
++
 +        if root.busy || root.status != "": Text {
 +            text: root.busy ? "Working…" : root.status;
 +            wrap: word-wrap;
-+            color: Theme.fg;
-+        }
-+        if root.recordings.length == 0 && !root.busy: Text {
-+            text: "No recordings in this folder.";
 +            color: Theme.fg-muted;
++            font-size: Theme.fs-lg;
 +        }
++
++        HorizontalLayout {
++            spacing: 8px;
++            Text {
++                text: "\{root.recordings.length} recordings";
++                font-size: Theme.fs-xl;
++                font-weight: Theme.weight-title;
++                color: Theme.fg;
++                vertical-alignment: center;
++                horizontal-stretch: 1;
++            }
++            Button { label: "Change folder…"; ghost: true; enabled: !root.busy; clicked => { root.pick-folder(); } }
++            Button { label: "Refresh"; ghost: true; enabled: !root.busy; clicked => { root.refresh(); } }
++        }
++
++        if root.recordings.length == 0 && !root.busy: Rectangle {
++            border-radius: Theme.r-lg;
++            border-width: 1px;
++            border-color: Theme.line;
++            min-height: 120px;
++            VerticalLayout {
++                alignment: center;
++                spacing: 7px;
++                Text { text: "No recordings here yet"; color: Theme.fg; font-size: Theme.fs-xl; horizontal-alignment: center; }
++                Text { text: "Choose your recording folder or open a saved project."; color: Theme.fg-muted; horizontal-alignment: center; wrap: word-wrap; }
++            }
++        }
++
 +        ScrollView {
 +            vertical-stretch: 1;
++            content-width: self.visible-width;
 +            VerticalLayout {
-+                spacing: 6px;
-+                for recording in root.recordings: HorizontalLayout {
-+                    spacing: 12px;
-+                    Button {
-+                        text: recording.name;
-+                        min-width: 160px;
-+                        enabled: !root.busy;
-+                        clicked => { root.open-recording(recording.path); }
++                spacing: 5px;
++                for recording in root.recordings: Rectangle {
++                    min-height: 58px;
++                    border-radius: Theme.r-sm;
++                    background: Theme.panel;
++                    HorizontalLayout {
++                        padding-left: 14px;
++                        padding-right: 12px;
++                        spacing: 14px;
++                        VerticalLayout {
++                            alignment: center;
++                            Icon { glyph: Glyph.circle-play; size: 19px; tint: Theme.fg-muted; }
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            horizontal-stretch: 1;
++                            spacing: 3px;
++                            Text {
++                                text: recording.name;
++                                color: Theme.fg;
++                                font-weight: Theme.weight-title;
++                                font-size: Theme.fs-input;
++                                overflow: elide;
++                                min-width: 0px;
++                            }
++                            Text {
++                                text: recording.created;
++                                color: Theme.fg-muted;
++                                font-size: Theme.fs;
++                                overflow: elide;
++                                min-width: 0px;
++                            }
++                        }
++                        Text {
++                            text: recording.details;
++                            color: Theme.fg-muted;
++                            font-family: Theme.font-technical;
++                            vertical-alignment: center;
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            KeyboardButton {
++                                text: "Open";
++                                enabled: !root.busy;
++                                clicked => { root.open-recording(recording.path); }
++                            }
++                        }
 +                    }
-+                    Text {
-+                        text: recording.created;
-+                        vertical-alignment: center;
-+                        color: Theme.fg-muted;
-+                    }
-+                    Text {
-+                        text: recording.details;
-+                        vertical-alignment: center;
-+                        color: Theme.fg-muted;
-+                    }
-+                    Rectangle { horizontal-stretch: 1; }
 +                }
 +            }
 +        }
