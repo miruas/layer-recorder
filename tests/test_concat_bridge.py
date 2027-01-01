@@ -72,6 +72,19 @@ class ConcatBridge(unittest.TestCase):
         self.assertEqual(document.read_text(), "Already edited in Concat")
         self.assertEqual(self.path.read_bytes(), original)
 
+    def test_probe_once_per_used_source_across_sections(self):
+        self.project["sources"].append(dict(self.project["sources"][1], id="unused", file="absent.mkv"))
+        self.project["sections"] = [
+            {"start": start, "end": start + 3, "enabled_ids": ["screen", "mic"]}
+            for start in (0, 5)
+        ]
+        self.path.write_text(json.dumps(self.project))
+        document = json.loads((prepare(self.path) / "project.concat").read_text())
+        self.assertCountEqual([call.args[0].name for call in self.probe.call_args_list],
+                              ["screen.mkv", "mic.mkv"])
+        self.assertEqual([media["kind"] for media in document["media"].values()], ["video", "audio"])
+        self.assertEqual(len(document["items"]), 4)
+
     def test_import_keeps_hdr_and_source_gain_in_explicit_sections(self):
         self.project["sections"] = [{"start": 0, "end": 10, "enabled_ids": ["screen", "mic"]}]
         self.path.write_text(json.dumps(self.project))

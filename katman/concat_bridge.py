@@ -7,6 +7,7 @@ import math
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
@@ -147,6 +148,19 @@ def project_files(path, project):
     if not project.get("studio"):
         # Concat treats the bottom lane as the main lane when linkage ripples.
         tracks = sorted(tracks, key=lambda track: track["kind"] != "video")
+    # Probe only sources used in the cut. Bound concurrent ffprobe processes
+    # and keep document IDs independent of their completion order.
+    used = list(dict.fromkeys(clip["source_id"] for track in tracks for clip in track["clips"]))
+
+    def inspect(source_id):
+        return import_media(path.parent, sources[source_id], model["fps"])
+
+    if len(used) > 1:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            assets = dict(zip(used, pool.map(inspect, used), strict=True))
+    else:
+        assets = {key: inspect(key) for key in used}
+
     for track in tracks:
         # Layer allows overlaps within a track. Concat keeps those clips on
         # separate lanes so none is dropped by its document validation.
@@ -157,7 +171,7 @@ def project_files(path, project):
             if source_id not in source_ids:
                 counter += 1
                 source_ids[source_id] = f"m{counter}"
-                media[source_ids[source_id]] = import_media(path.parent, sources[source_id], model["fps"])
+                media[source_ids[source_id]] = assets[source_id]
             media_id = source_ids[source_id]
             asset = media[media_id]
             start = ticks(clip["start"])
