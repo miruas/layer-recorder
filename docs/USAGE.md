@@ -47,7 +47,13 @@ Each recording keeps its project and media together. The editor suggests a name 
 
 **Group by app** filters existing projects by the application stored at capture, independently of disk layout. **Desktop** is the fallback when the desktop cannot identify the application.
 
-To organize clips without moving media, enter a virtual folder name and click **Create**. Choose the folder on a recording row. Use **All recordings** to switch groups or **No folder** on the row to clear its assignment. Select an empty folder to remove it. Layer stores references in `settings.json.folders.json` beside the settings file.
+To create a virtual folder, open **Folders…**, enter a name and click **Create**. Choose a folder on the left to see its projects. **All recordings** shows the entire library.
+
+- Tick the boxes or Ctrl-click rows to select recordings. Shift-click a row to select a range. **Select all** applies to the current search and group. Changing either clears the selection.
+- Drag a recording or a selected group onto a folder. You can also select a destination under **Move to** and click **Move**. Use **No folder** to clear assignments.
+- To rename or delete a virtual folder, select it and open **Folders…**. Edit the name and click **Rename**, or choose **Delete folder…** and confirm. Deleting a folder keeps every recording in **All recordings**.
+
+Layer stores the references in `settings.json.folders.json` beside the settings file. These actions never move, copy or delete media.
 
 **List with covers** loads previews for visible rows. Choose **First frame** or **Last frame** under **Folders…**. Layer stores small JPEGs in its cache, separate from the original media.
 

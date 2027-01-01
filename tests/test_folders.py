@@ -42,12 +42,44 @@ class LibraryFolders(unittest.TestCase):
         self.assertEqual(before.st_mtime_ns, self.project.stat().st_mtime_ns)
         self.assertFalse(list(self.root.rglob("Team clips")))
         with self.assertRaises(ValueError):
-            self.change("remove", "Team clips")
+            self.change("create", "TEAM CLIPS")
         self.change("group_by_app", "Hide app groups")
         self.assertNotIn("App / Discord", studio_service.recordings()["groups"])
         self.change("assign", folders.UNFILED, self.project)
         self.change("remove", "Team clips")
         self.assertEqual(studio_service.recordings()["collections"], ["No folder"])
+
+    def test_batch_rename_and_remove_keep_projects_and_media(self):
+        paths = []
+        for i in range(3):
+            project = self.library / str(i) / "project.katman"
+            project.parent.mkdir()
+            project.write_text(json.dumps(dict(self.data, id=str(i))))
+            (project.parent / "capture.mkv").write_bytes(b"media")
+            paths.append(str(project))
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.library.rglob("*") if p.is_file()}
+        before = snapshot()
+        self.change("create", "Games")
+        self.change("create", "Keep")
+        self.change("assign", "Keep", paths[2])
+        folders.organize(self.config, json.dumps(["assign", "Games", paths[:2]]))
+        with self.assertRaises(ValueError):
+            self.change("rename", "keep", "Games")
+        self.change("rename", "Maç", "Games")
+        self.assertEqual(folders.read_index(self.config)[1]["items"],
+                         {"id:0": "Maç", "id:1": "Maç", "id:2": "Keep"})
+        self.change("remove", "Maç")
+        self.assertEqual(folders.read_index(self.config)[1], {"folders": ["Keep"], "items": {"id:2": "Keep"}})
+        self.assertEqual(len(studio_service.recordings()["rows"]), 4)
+        self.assertEqual(snapshot(), before)
+
+    def test_batch_rejects_partial_assignment(self):
+        self.change("create", "Games")
+        for targets in [[], [str(self.project), 2], [str(self.project), str(self.config)]]:
+            with self.assertRaises(ValueError):
+                folders.organize(self.config, json.dumps(["assign", "Games", targets]))
+            self.assertEqual(folders.read_index(self.config)[1]["items"], {})
 
     def test_layouts_and_collisions(self):
         for name, suffix in zip(folders.LAYOUT_NAMES, ["", "Discord", "2026-12-30", "Discord/2026-12-30"]):

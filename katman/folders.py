@@ -84,7 +84,8 @@ def update_setting(file, key, value):
 
 def organize(settings_file, command):
     key, value, target = json.loads(command)
-    if not all(isinstance(v, str) for v in (key, value, target)):
+    targets = target if key == "assign" and isinstance(target, list) else [target]
+    if not targets or not all(isinstance(v, str) for v in (key, value, *targets)):
         raise ValueError("Invalid folder operation.")
     options = {"recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "export_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
@@ -95,26 +96,34 @@ def organize(settings_file, command):
     path, index = read_index(settings_file)
     folders, items = index["folders"], index["items"]
     value = value.strip()
-    if key == "create":
+    if key in ("create", "rename"):
+        if key == "rename" and target not in folders:
+            raise ValueError("Unknown virtual folder.")
+        names = [f for f in folders if key == "create" or f != target]
         if (not value or len(value) > 64 or any(ord(c) < 32 for c in value)
-                or value.casefold() in {f.casefold() for f in [UNFILED, *folders]}):
+                or value.casefold() in {f.casefold() for f in [UNFILED, *names]}):
             raise ValueError("Use a unique folder name of 1 to 64 characters.")
-        folders.append(value)
+        if key == "create":
+            folders.append(value)
+        else:
+            folders[folders.index(target)] = value
+            index["items"] = {ref: value if name == target else name for ref, name in items.items()}
     elif key == "remove" and value in folders:
-        if value in items.values():
-            raise ValueError("Remove recordings from this folder first.")
         folders.remove(value)
+        index["items"] = {ref: name for ref, name in items.items() if name != value}
     elif key == "assign" and value in [UNFILED, *folders]:
         library = Path(load_settings(settings_file)["library"]).expanduser().resolve()
-        project = Path(target).resolve(strict=True)
-        if not project.is_relative_to(library) or project.name != "project.katman":
-            raise ValueError("Choose a project from the current library.")
-        _, data = load_project(project)
-        ref = reference(project, data)
-        if value == UNFILED:
-            items.pop(ref, None)
-        else:
-            items[ref] = value
+        # Validate the entire batch before committing a single index replacement.
+        for item in dict.fromkeys(targets):
+            project = Path(item).resolve(strict=True)
+            if not project.is_relative_to(library) or project.name != "project.katman" or not project.is_file():
+                raise ValueError("Choose a project from the current library.")
+            _, data = load_project(project)
+            ref = reference(project, data)
+            if value == UNFILED:
+                items.pop(ref, None)
+            else:
+                items[ref] = value
     else:
         raise ValueError("Unknown virtual folder.")
     atomic_json(path, index)

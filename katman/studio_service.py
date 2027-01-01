@@ -166,8 +166,8 @@ def main():
             raise ValueError("Choose an export folder.")
         folders.update_setting(SETTINGS_FILE, "exports", str(path))
         output = recordings()
-    elif operation == "organize" and len(args) == 1:
-        folders.organize(SETTINGS_FILE, args[0])
+    elif operation == "organize" and len(args) <= 1:
+        folders.organize(SETTINGS_FILE, args[0] if args else sys.stdin.read())
         output = recordings()
     elif operation == "prepare" and len(args) == 1:
         output = str(prepare(args[0]))
