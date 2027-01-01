@@ -42,9 +42,10 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
         try:self.process.wait(timeout=20)
         except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
         self.log.close();self.tmp.cleanup()
+    request_timeout = 20
     def raw(self,message):
         with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(20);s.connect(str(self.endpoint));s.sendall(json.dumps(message).encode()+b'\n');data=b''
+            s.settimeout(self.request_timeout);s.connect(str(self.endpoint));s.sendall(json.dumps(message).encode()+b'\n');data=b''
             while not data.endswith(b'\n'):
                 block=s.recv(65536)
                 if not block:raise RuntimeError('Control connection closed')
