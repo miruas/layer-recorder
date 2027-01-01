@@ -147,7 +147,11 @@ def run(jobs, exports, layout):
             errors.append(dict(source=source, error=str(exc)[:500]))
     message = f"Exported {len(outputs)} of {total}."
     if errors:
-        message += " " + errors[0]["error"][:120]
+        first = errors[0]["error"]
+        if "is open in a Concat window" in first:
+            message += " Close the open project in Layer and retry."
+        else:
+            message += " " + first[:120]
     atomic_json(STATE, dict(message=message, outputs=outputs, errors=errors))
 
 

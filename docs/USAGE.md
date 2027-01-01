@@ -84,9 +84,13 @@ For a single picture with linked audio, drag either edge of the filmstrip to kee
 
 Press **I** to remove everything before the playhead or **O** to remove everything after it. Both cuts take effect immediately. Linked audio stays in sync. Use **Undo** to restore a cut and **Export** to save the result.
 
+To cut out a section, seek to one end, click **Mark cut**, then seek to the other end. The red area will be removed. Check the duration on **Remove** and click it to close the gap. You can select in either direction. Repeat to keep several parts of the same recording. **Cancel** clears the selection. **Undo** restores the removed section, including audio and timeline markers.
+
+Choose **Vertical 9:16** to fill a 1080 × 1920 frame with a centered crop. Check the edges in the preview. **Source size** fits the picture back into the original resolution. Use **Undo** to recover a previous custom framing. Audio controls apply to all pieces of the same track in Quick Trim.
+
 ### Advanced editor
 
-Choose **Advanced editor** for individual track edits, splits or effects. Projects with multiple pictures, unlinked or locked tracks, or audio extending beyond the picture open here automatically.
+Choose **Advanced editor** for individual track edits, splits or effects. Projects with multiple picture sources, unlinked or locked tracks, or audio extending beyond the picture open here automatically.
 
 To cut synchronized tracks together, select the clips crossing the playhead
 and use **Delete Left** or **Delete Right** (default **Q** and **W**).

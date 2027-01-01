@@ -42,6 +42,12 @@ class ExportQueue(unittest.TestCase):
         self.assertEqual((self.root / "good.mp4").read_bytes(), b"media")
         self.assertEqual(json.loads(queue.STATE.read_text())["errors"][0]["source"], "bad")
 
+    def test_open_project_message_does_not_truncate_to_a_cache_path(self):
+        detail = "cache/" * 30 + " is open in a Concat window (process 42)"
+        self.enterContext(patch.object(queue, "prepare", side_effect=RuntimeError(detail)))
+        queue.run(["clip"], str(self.root), "flat")
+        self.assertEqual(queue.summary(), "Exported 0 of 1. Close the open project in Layer and retry.")
+
     def test_reject_outside_library_and_concurrent_batch(self):
         project = self.root / "project.katman"
         project.touch()

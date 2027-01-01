@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Remove sections in Quick Trim and keep the remaining video, audio and markers together.
+- Switch between the source size and a centered 1080 × 1920 crop.
+- Preserve the last audio packets when video frames arrive out of presentation order.
+- Explain how to retry a queued export when the editor has the project open.
+
 ## 0.8.5
 
 - Share normal recording, pause and replay between Alt+Z and the archive. Ignore Layer’s own capture workers when checking for other recorders at login.

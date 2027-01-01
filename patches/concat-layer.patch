@@ -61,7 +61,7 @@ index 8488a08..dabfb7b 100644
      pub output: String,
      /// Constant rate factor; lower is better and bigger. 20 when absent.
 diff --git a/src/crates/concat-doc/src/commands/clips.rs b/src/crates/concat-doc/src/commands/clips.rs
-index 42cf490..f91ad84 100644
+index 42cf490..920bc1a 100644
 --- a/src/crates/concat-doc/src/commands/clips.rs
 +++ b/src/crates/concat-doc/src/commands/clips.rs
 @@ -334,6 +334,9 @@ impl Ed<'_> {
@@ -184,8 +184,90 @@ index 42cf490..f91ad84 100644
      /// Cuts one item in two at a timeline tick strictly inside it, and
      /// gives the tail's id.
      pub(crate) fn split_one(
+@@ -414,6 +513,47 @@ impl Ed<'_> {
+         Ok(Some(self.insert_item(copy)?))
+     }
+ 
++    /// Split the trailing edge first so the original id still covers the
++    /// leading edge. Everything here is committed in one undo transaction.
++    pub(crate) fn cut_recording(&mut self, start: Tick, end: Tick) -> Result<(), CommandError> {
++        let sequence = self.showing()?;
++        if start < Tick::ZERO || end <= start {
++            return refuse("Choose a range to remove.");
++        }
++        let ids: Vec<_> = self.d.items.iter()
++            .filter(|(_, item)| self.d.lanes.get(item.lane).is_some_and(|l| l.sequence == sequence))
++            .map(|(id, _)| id).collect();
++        for id in ids {
++            let item = self.item(id)?;
++            if item.start + item.len <= start { continue; }
++            if item.start >= end {
++                self.update(id, |clip| clip.start = clip.start - (end - start))?;
++                continue;
++            }
++            if let Some(tail) = self.split_one(id, end, TickDur::ZERO)? {
++                self.update(tail, |clip| clip.start = start)?;
++            }
++            let removed = self.split_one(id, start, TickDur::ZERO)?.unwrap_or(id);
++            self.take_out(removed)?;
++        }
++        self.sequence_mut(sequence, |timeline| {
++            timeline.markers.retain_mut(|entry| {
++                let Some(mark) = entry.known_mut() else { return true };
++                let map = |t: Tick| {
++                    if t < start { t } else if t < end { start } else { t - (end - start) }
++                };
++                let at = map(mark.at);
++                let len = map(mark.at + mark.len) - at;
++                if len == TickDur::ZERO && (mark.len > TickDur::ZERO || (mark.at >= start && mark.at < end)) {
++                    return false;
++                }
++                mark.at = at;
++                mark.len = len;
++                true
++            });
++        })
++    }
++
+     /// `splitClips`.
+     pub(crate) fn split_clips(&mut self, items: &[ItemId], at: Tick) -> Result<(), CommandError> {
+         let mut first = None;
+diff --git a/src/crates/concat-doc/src/commands/mod.rs b/src/crates/concat-doc/src/commands/mod.rs
+index 1f430da..0546c3d 100644
+--- a/src/crates/concat-doc/src/commands/mod.rs
++++ b/src/crates/concat-doc/src/commands/mod.rs
+@@ -667,6 +667,13 @@ pub enum Command {
+         /// clip's start and moves what follows.
+         ripple: bool,
+     },
++    /// Remove one interval from all tracks of the active Layer recording.
++    CutRecording {
++        /// First tick to remove.
++        start: Tick,
++        /// First tick to retain after the cut.
++        end: Tick,
++    },
+     /// `splitClips`: each clip under the playhead cut in two. The head
+     /// keeps the id, the transition in and the fade in; the tail is new,
+     /// shows the content time on from the cut, and keeps the fade out.
+@@ -982,6 +989,7 @@ impl Command {
+             Command::AddCutoutStroke { .. } => "Brush cutout",
+             Command::MoveClips { .. } | Command::MoveClipsToNewTrack { .. } => "Move clips",
+             Command::TrimClip { .. } => "Trim clip",
++            Command::CutRecording { .. } => "Remove section",
+             Command::SplitClips { .. } => "Split clip",
+             Command::DuplicateClips { .. } => "Duplicate",
+             Command::ReplaceClipMedia { .. } => "Replace file",
+@@ -1351,6 +1359,7 @@ impl Ed<'_> {
+                 delta,
+                 ripple,
+             } => self.trim(*item, *edge, *delta, *ripple),
++            C::CutRecording { start, end } => self.cut_recording(*start, *end),
+             C::SplitClips { items, at } => self.split_clips(items, *at),
+             C::DuplicateClips { items } => self.duplicate(items),
+             C::ReplaceClipMedia {
 diff --git a/src/crates/concat-doc/tests/commands.rs b/src/crates/concat-doc/tests/commands.rs
-index c8fb9cb..953d273 100644
+index c8fb9cb..fc7f760 100644
 --- a/src/crates/concat-doc/tests/commands.rs
 +++ b/src/crates/concat-doc/tests/commands.rs
 @@ -934,6 +934,71 @@ fn moves_onto_a_new_lane() {
@@ -260,6 +342,38 @@ index c8fb9cb..953d273 100644
  #[test]
  fn a_tail_trim_with_ripple_closes_up() {
      let mut h = project();
+@@ -2464,3 +2529,31 @@ fn labels_are_plain_words() {
+         "Split clip"
+     );
+ }
++
++#[test]
++fn layer_cut_keeps_offsets_across_multiple_edits() {
++    let mut h = project();
++    let source = add_media(&mut h, video("screen", 8.0));
++    let screen = clip_at(&mut h, source, 0.0);
++    let sound = add_media(&mut h, Media {
++        kind: MediaKind::Audio,
++        length: Some(len(4.0)),
++        path: "mic".into(),
++        ..Media::default()
++    });
++    let mic = clip_at(&mut h, sound, 2.0);
++    let lane = item(&h, mic).lane;
++    exec(&mut h, Command::CutRecording { start: secs(1.), end: secs(3.) });
++    assert_eq!(item(&h, screen).len, len(1.));
++    let parts = |h: &Hist| {
++        let mut rows: Vec<_> = m(h).items.iter().filter(|(_, i)| i.lane == lane)
++            .map(|(_, i)| (i.start, i.offset, i.len)).collect();
++        rows.sort_by_key(|r| r.0);
++        rows
++    };
++    assert_eq!(parts(&h), vec![(secs(1.), secs(1.), len(3.))]);
++    exec(&mut h, Command::CutRecording { start: secs(2.), end: secs(3.) });
++    assert_eq!(parts(&h), vec![(secs(1.), secs(1.), len(1.)), (secs(2.), secs(3.), len(1.))]);
++    exec(&mut h, Command::CutRecording { start: secs(0.), end: secs(2.) });
++    assert_eq!(parts(&h), vec![(secs(0.), secs(3.), len(1.))]);
++}
 diff --git a/src/crates/concat-export/Cargo.toml b/src/crates/concat-export/Cargo.toml
 index e56a27b..1a852a8 100644
 --- a/src/crates/concat-export/Cargo.toml
@@ -1168,6 +1282,30 @@ index d2bdfa9..7fdd491 100644
          output: output.to_string_lossy().into_owned(),
          crf: 12,
          preset: "ultrafast".to_owned(),
+diff --git a/src/crates/concat-media/src/audio.rs b/src/crates/concat-media/src/audio.rs
+index 2949f84..85a9cbd 100644
+--- a/src/crates/concat-media/src/audio.rs
++++ b/src/crates/concat-media/src/audio.rs
+@@ -1528,7 +1528,7 @@ struct Feed<'a> {
+     path: &'a Path,
+     next: Option<ffmpeg::Packet>,
+     done: bool,
+-    /// When the packet last written stops showing, in seconds.
++    /// Latest presentation end, independent of packet decode order.
+     end: Rational,
+ }
+ 
+@@ -1597,7 +1597,9 @@ impl<'a> Feed<'a> {
+         if let Some(ticks) = packet.pts().or(packet.dts())
+             && let Some(end) = ffi::seconds(ticks + packet.duration(), self.from)
+         {
+-            self.end = end;
++            // B frames can arrive after a later reference picture. Using
++            // their earlier PTS as the cutoff drops the last audio packets.
++            self.end = self.end.max(end);
+         }
+         packet.set_stream(self.stream);
+         packet.rescale_ts(self.from, self.to);
 diff --git a/src/crates/concat-media/src/encode.rs b/src/crates/concat-media/src/encode.rs
 index 4222a82..519cb2f 100644
 --- a/src/crates/concat-media/src/encode.rs
@@ -1846,7 +1984,7 @@ index 0000000..8c505bd
 +    Ok(serde_json::from_slice(&output.stdout)?)
 +}
 diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
-index c2ffdef..1f22eff 100644
+index c2ffdef..12ee888 100644
 --- a/src/crates/concat/src/lib.rs
 +++ b/src/crates/concat/src/lib.rs
 @@ -42,6 +42,7 @@ mod grading;
@@ -1884,17 +2022,27 @@ index c2ffdef..1f22eff 100644
              Shell::with(|shell, app| {
                  {
                      let mut studio = shell.studio.borrow_mut();
-@@ -919,6 +933,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -919,6 +933,19 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
      let editor = app.global::<Editor>();
  
      // ── the launch screen ──
++    app.on_refresh_quick(on_window!(|state| { state.request_preview(); }));
++    app.on_quick_remove(on_window!(|state, a: f32, b: f32| {
++        state.quick_remove(a,b);
++    }));
++    app.on_quick_format(on_window!(|state, portrait: bool| {
++        state.quick_format(portrait);
++    }));
++    app.on_quick_volume(on_window!(|state, id: SharedString, gain: f32| {
++        state.quick_volume(id.as_str(), gain);
++    }));
 +    app.on_quick_trim(on_window!(|state, head: bool, seconds: f32| {
 +        state.quick_trim(head, seconds);
 +    }));
      app.on_start_compose(on_window!(|state| {
          state.handle(Msg::Start(StartMsg::Compose));
      }));
-@@ -2399,6 +2416,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -2399,6 +2426,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
      app.on_export_hdr_changed(on_window!(|state, on: bool| {
          state.handle(Msg::Export(ExportMsg::HdrChanged(on)));
      }));
@@ -1904,7 +2052,7 @@ index c2ffdef..1f22eff 100644
      app.on_export_ten_bit_changed(on_window!(|state, on: bool| {
          state.handle(Msg::Export(ExportMsg::TenBitChanged(on)));
      }));
-@@ -2999,6 +3019,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -2999,6 +3029,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
          }
      });
  
@@ -1992,11 +2140,31 @@ index c8c547e..647772b 100644
      Ok(gpu)
  }
  
+diff --git a/src/crates/concat/src/studio.rs b/src/crates/concat/src/studio.rs
+index bf381d4..cc6bb50 100644
+--- a/src/crates/concat/src/studio.rs
++++ b/src/crates/concat/src/studio.rs
+@@ -2000,6 +2000,7 @@ fn command_kind(command: &Command) -> &'static str {
+         Command::MoveClips { .. } => "Move",
+         Command::MoveClipsToNewTrack { .. } => "Move to a new lane",
+         Command::TrimClip { .. } => "Trim",
++        Command::CutRecording { .. } => "Remove section",
+         Command::SplitClips { .. } => "Split",
+         Command::DuplicateClips { .. } => "Duplicate",
+         Command::ReplaceClipMedia { .. } => "Replace clip's file",
+@@ -2193,6 +2194,7 @@ fn command_words(command: &Command) -> String {
+                 doc_view::dur_secs(*delta)
+             )
+         }
++        Command::CutRecording { start, end } => format!("{kind} {:.2} to {:.2} s", secs(start), secs(end)),
+         Command::SplitClips { items, at } => {
+             if items.len() == 1 {
+                 format!("{kind} at {:.2} s", secs(at))
 diff --git a/src/crates/concat/src/studio/menus.rs b/src/crates/concat/src/studio/menus.rs
-index d329951..400d6cb 100644
+index d329951..16d755b 100644
 --- a/src/crates/concat/src/studio/menus.rs
 +++ b/src/crates/concat/src/studio/menus.rs
-@@ -1187,3 +1187,76 @@ mod tests {
+@@ -1187,3 +1187,115 @@ mod tests {
          );
      }
  }
@@ -2010,7 +2178,7 @@ index d329951..400d6cb 100644
 +            return None;
 +        }
 +        let showing = doc_view::showing(doc)?;
-+        let mut anchor = None;
++        let mut videos = Vec::new();
 +        let mut group = None;
 +        let mut audio_end = Tick::ZERO;
 +        for (id, item) in doc.items.iter() {
@@ -2018,79 +2186,145 @@ index d329951..400d6cb 100644
 +                return None;
 +            }
 +            let field = |key: &str| {
-+                item.residual
-+                    .fields
-+                    .iter()
-+                    .find(|(name, _)| name == key)
++                item.residual.fields.iter().find(|(name, _)| name == key)
 +                    .map(|(_, v)| v.0.as_str())
 +            };
 +            let capture = field("layer_capture_group")?;
-+            if group.replace(capture).is_some_and(|g| g != capture) {
-+                return None;
-+            }
++            if group.replace(capture).is_some_and(|g| g != capture) { return None; }
 +            match doc_view::media_of(doc, item)?.kind {
-+                model::MediaKind::Video
-+                    if anchor.is_none()
-+                        && item.start == Tick::ZERO
-+                        && field("layer_capture_anchor") == Some("true")
-+                        && self.kind(item) == Kind::Video =>
-+                {
-+                    anchor = Some((id, item.as_ref()));
-+                }
++                model::MediaKind::Video if field("layer_capture_anchor") == Some("true")
++                    && self.kind(item) == Kind::Video => videos.push((id, item.as_ref())),
 +                model::MediaKind::Audio if field("layer_capture_anchor").is_none() => {
 +                    audio_end = audio_end.max(doc_view::end(item));
 +                }
 +                _ => return None,
 +            }
 +        }
-+        anchor.filter(|(_, item)| audio_end <= doc_view::end(item))
++        videos.sort_by_key(|(_, item)| item.start);
++        let first = *videos.first()?;
++        let mut cursor = Tick::ZERO;
++        for (_, video) in videos {
++            if video.start != cursor || video.lane != first.1.lane ||
++               doc_view::media_id(video) != doc_view::media_id(first.1) { return None; }
++            cursor = doc_view::end(video);
++        }
++        (audio_end <= cursor).then_some(first)
 +    }
 +
 +    pub fn quick_trim(&mut self, head: bool, seconds: f32) {
-+        let Some((id, item)) = self.recording_anchor() else {
-+            return;
++        if head { self.quick_remove(0., seconds); }
++        else { self.quick_remove(seconds, self.duration()); }
++    }
++
++    pub fn quick_remove(&mut self, left: f32, right: f32) {
++        if self.recording_anchor().is_none() || !left.is_finite() || !right.is_finite() { return; }
++        let doc = self.doc();
++        let total = doc_view::duration(doc);
++        let snap = |s: f32| {
++            if s >= self.duration() { return Some(total); }
++            let frame = (f64::from(s) * doc_view::rate(doc)).round() as i64;
++            doc_view::frame_rate(doc).frame_start(frame)
 +        };
-+        let rate = doc_view::frame_rate(self.doc());
-+        let frame = (f64::from(seconds) * doc_view::rate(self.doc())).round() as i64;
-+        let Some(at) = rate.frame_start(frame) else {
-+            return;
-+        };
-+        let end = doc_view::end(item);
-+        if at < Tick::ZERO + MIN_LEN || at + MIN_LEN > end {
-+            return;
++        let (Some(start), Some(end)) = (snap(left), snap(right)) else { return };
++        if start < Tick::ZERO || end > total || start >= end ||
++           total - (end - start) < Tick::ZERO + MIN_LEN { return; }
++        self.pause();
++        self.apply(Command::CutRecording { start, end });
++        self.seek(left.min((self.duration() - 1.0 / self.frame_rate()).max(0.0)));
++    }
++
++    pub fn quick_format(&mut self, portrait: bool) {
++        use concat_doc::commands::Framing;
++        use std::num::NonZeroU32;
++        let Some((_, video)) = self.recording_anchor() else { return };
++        let Some(size) = doc_view::media_of(self.doc(), video).and_then(|m| m.size) else { return };
++        let Some(session) = self.session.as_ref() else { return };
++        let Some(sequence) = session.showing() else { return };
++        let mut frame = session.frame();
++        if portrait {
++            frame.width = NonZeroU32::new(1080).unwrap();
++            frame.height = NonZeroU32::new(1920).unwrap();
++        } else {
++            frame.width = size.width;
++            frame.height = size.height;
++        }
++        let mut commands = vec![Command::SetTimelineVideo { sequence, frame }];
++        for (item, clip) in self.doc().items.iter() {
++            if clip.lane == video.lane {
++                commands.push(Command::FrameClip {
++                    item, framing: if portrait { Framing::Fill } else { Framing::Fit }, at: clip.offset,
++                });
++            }
 +        }
 +        self.pause();
-+        self.apply(Command::TrimClip {
-+            item: id,
-+            edge: if head { TrimEdge::Head } else { TrimEdge::Tail },
-+            delta: if head { at - Tick::ZERO } else { at - end },
-+            ripple: true,
-+        });
-+        self.seek(if head {
-+            0.0
-+        } else {
-+            (self.duration() - 1.0 / self.frame_rate()).max(0.0)
-+        });
++        self.apply(Command::Batch { commands });
++        self.request_preview();
++    }
++
++    pub fn quick_volume(&mut self, id: &str, gain: f32) {
++        if self.recording_anchor().is_none() { return; }
++        let Some(lane) = self.clip(id).map(|c| c.lane) else { return };
++        let ids: Vec<_> = self.clips().into_iter().filter(|(_, c)| c.lane == lane)
++            .map(|(id, _)| id).collect();
++        if self.commit_pending && self.commit_targets != ids { self.flush_commit(); }
++        self.commit_targets = ids.clone();
++        self.begin_echo();
++        for id in ids {
++            let Some(clip) = self.clip(&id) else { continue };
++            let at = doc_view::content_at(clip, doc_view::tick(f64::from(self.playhead)));
++            self.echo_edit(&id, |clip| {
++                doc_view::write_at(doc_view::animated_mut(clip, KeyProperty::Volume),
++                    f64::from(gain).clamp(0.0, 2.0), at);
++            });
++        }
++        self.clip_commit();
 +    }
 +}
 diff --git a/src/crates/concat/src/studio/publish.rs b/src/crates/concat/src/studio/publish.rs
-index 65209bd..9a77ad7 100644
+index 65209bd..d8ef648 100644
 --- a/src/crates/concat/src/studio/publish.rs
 +++ b/src/crates/concat/src/studio/publish.rs
-@@ -490,6 +490,11 @@ impl Studio {
+@@ -289,6 +289,9 @@ impl Studio {
+         // Only the clips near the view: what the lanes show plus a screen
+         // either side; see `TimelinePane::published_span`.
+         let span = self.lanes.published_span();
++        let eligible = app.get_layer_mode() && self.recording_anchor().is_some();
++        let quick = eligible && !app.get_advanced();
++        let mut seen = std::collections::BTreeSet::new();
+         let picked = self
+             .selected_transition()
+             .is_some()
+@@ -299,7 +302,7 @@ impl Studio {
+             self.clips()
+                 .into_iter()
+                 .filter(|(_, clip)| {
+-                    crate::panes::timeline::TimelinePane::shows(
++                    quick || crate::panes::timeline::TimelinePane::shows(
+                         span,
+                         doc_view::start_s(clip) as f32,
+                         doc_view::len_s(clip) as f32,
+@@ -342,6 +345,7 @@ impl Studio {
+                         beats: marks.0,
+                         bars: marks.1,
+                         has_audio: self.clip_has_sound(clip),
++                        quick_first: quick && seen.insert(clip.lane),
+                         strip: self.strip_of(clip),
+                     }
+                 })
+@@ -490,6 +494,11 @@ impl Studio {
          sync(&models.key_marks, self.key_marks());
          editor.set_scroll_left(self.lanes.scroll_left);
          editor.set_seconds_per_pixel(self.lanes.seconds_per_pixel);
 +        if app.get_layer_mode() {
-+            let anchor = self.recording_anchor();
-+            app.set_can_quick_trim(anchor.is_some());
-+            app.set_quick_strip(anchor.map(|(_, clip)| self.strip_of(clip)).unwrap_or_default());
++            app.set_can_quick_trim(eligible);
++            app.set_quick_portrait(self.output_size() == (1080, 1920));
++
 +        }
          editor.set_duration_seconds(self.duration());
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..ed0d814 100644
+index 0276ce8..3222d6a 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -2102,14 +2336,7 @@ index 0276ce8..ed0d814 100644
  import { TitleBar } from "title-bar.slint";
  import {
      AppliedEntryData,
-@@ -98,12 +100,15 @@ import {
-     StageGuideData,
-     StageItemData,
-     TextAlignment,
-+    StripData,
-     TimelineTabData,
-     TimelineTool,
-     TrackData,
+@@ -104,6 +106,8 @@ import {
      TrackSize,
  } from "timeline/model.slint";
  
@@ -2118,7 +2345,7 @@ index 0276ce8..ed0d814 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +198,50 @@ export {
+@@ -193,7 +197,54 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -2126,10 +2353,14 @@ index 0276ce8..ed0d814 100644
 +    title: root.layer-mode ? "Layer" : "Concat";
 +    in property <bool> layer-mode;
 +    in property <bool> can-quick-trim;
-+    in property <StripData> quick-strip;
 +    in-out property <bool> advanced;
 +    property <bool> quick: root.can-quick-trim && !root.advanced && !root.on-start;
 +    callback quick-trim(bool, float);
++    callback quick-remove(float, float);
++    callback quick-format(bool);
++    callback refresh-quick();
++    callback quick-volume(string, float);
++    in property <bool> quick-portrait;
 +    in property <[LayerRecording]> layer-recordings;
 +    in property <[LayerRecording]> layer-library;
 +    in property <string> layer-query;
@@ -2170,7 +2401,7 @@ index 0276ce8..ed0d814 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +280,7 @@ export component App inherits Window {
+@@ -232,6 +283,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -2178,7 +2409,7 @@ index 0276ce8..ed0d814 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +430,7 @@ export component App inherits Window {
+@@ -381,6 +433,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -2186,7 +2417,7 @@ index 0276ce8..ed0d814 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +739,13 @@ export component App inherits Window {
+@@ -689,6 +742,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -2200,19 +2431,19 @@ index 0276ce8..ed0d814 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +773,11 @@ export component App inherits Window {
+@@ -716,6 +776,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
 +                quick: root.quick;
 +                can-quick: root.can-quick-trim;
-+                switch-mode => { root.advanced = !root.advanced; }
++                switch-mode => { root.advanced = !root.advanced; root.refresh-quick(); }
 +                layer-editor: root.layer-mode && !root.on-start;
 +                layer-archive => { root.layer-archive(); }
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +811,43 @@ export component App inherits Window {
+@@ -749,7 +814,43 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -2257,21 +2488,24 @@ index 0276ce8..ed0d814 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +874,12 @@ export component App inherits Window {
+@@ -776,7 +877,15 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
 -            if !root.on-start: Workspace {
 +            if root.quick && !Editor.preview-full: QuickTrim {
 +                vertical-stretch: 1;
-+                strip: root.quick-strip;
++                portrait: root.quick-portrait;
++                remove(a,b) => { root.quick-remove(a,b); }
++                format(vertical) => { root.quick-format(vertical); }
++                volume(id,v) => { root.quick-volume(id,v); }
 +                trim(head, at) => { root.quick-trim(head, at); }
 +            }
 +            if !root.on-start && (!root.quick || Editor.preview-full): Workspace {
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +1027,8 @@ export component App inherits Window {
+@@ -924,6 +1033,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -3019,10 +3253,10 @@ index 0000000..b9e8945
 +}
 diff --git a/src/crates/concat/ui/quick-trim.slint b/src/crates/concat/ui/quick-trim.slint
 new file mode 100644
-index 0000000..43bc634
+index 0000000..0c213eb
 --- /dev/null
 +++ b/src/crates/concat/ui/quick-trim.slint
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,292 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +import { Editor } from "editor.slint";
 +import { Theme } from "theme/theme.slint";
@@ -3031,7 +3265,7 @@ index 0000000..43bc634
 +import { Button } from "primitives/modal.slint";
 +import { Wave } from "primitives/wave.slint";
 +import { ScrollView, Slider, Button as NativeButton } from "std-widgets.slint";
-+import { StripData, ClipKind } from "timeline/model.slint";
++import { ClipKind } from "timeline/model.slint";
 +
 +component Clock inherits Text {
 +    in property <float> seconds;
@@ -3043,7 +3277,16 @@ index 0000000..43bc634
 +}
 +
 +export component QuickTrim inherits Rectangle {
-+    in property <StripData> strip;
++    in property <bool> portrait;
++    callback format(bool);
++    callback remove(float, float);
++    callback volume(string, float);
++    private property <float> from: -1;
++    private property <bool> selecting: root.from >= 0;
++    private property <float> left-edge: min(root.from, root.cursor);
++    private property <float> right-edge: max(root.from, root.cursor);
++    private property <float> selected: root.right-edge - root.left-edge;
++    changed span => { root.from = -1; }
 +    callback trim(bool, float);
 +    private property <bool> mixer;
 +    property <float> span: Math.max(0.001, Editor.duration-seconds);
@@ -3106,16 +3349,16 @@ index 0000000..43bc634
 +            Text { text: root.drag == 1 || root.drag == 2 ? "Keep" : "Duration"; color: Theme.fg-muted; vertical-alignment: center; }
 +            Clock { seconds: root.last - root.first; color: Theme.accent; }
 +        }
-+        if root.mixer && Editor.clips.length > 1: ScrollView {
-+            height: min(132px, (Editor.clips.length - 1) * 44px);
++        if root.mixer && Editor.tracks.length > 1: ScrollView {
++            height: min(132px, (Editor.tracks.length - 1) * 44px);
 +            content-width: self.visible-width;
 +            VerticalLayout {
 +                padding-left: 20px;
 +                padding-right: 20px;
 +                for clip in Editor.clips: Rectangle {
-+                    height: clip.kind == ClipKind.audio ? 44px : 0px;
++                    height: clip.quick-first && clip.kind == ClipKind.audio ? 44px : 0px;
 +                    clip: true;
-+                    if clip.kind == ClipKind.audio: HorizontalLayout {
++                    if clip.quick-first && clip.kind == ClipKind.audio: HorizontalLayout {
 +                        spacing: 10px;
 +                        cross-axis-alignment: center;
 +                        Text {
@@ -3137,12 +3380,13 @@ index 0000000..43bc634
 +                            horizontal-stretch: 1;
 +                            background: Theme.field;
 +                            clip: true;
-+                            if clip.wave != "": Wave {
-+                                x: (clip.start + clip.wave-from * clip.duration) / root.span * parent.width;
-+                                width: clip.wave-span * clip.duration / root.span * parent.width;
++                            for part in Editor.clips: Wave {
++                                visible: part.row == clip.row && part.wave != "";
++                                x: (part.start + part.wave-from * part.duration) / root.span * parent.width;
++                                width: part.wave-span * part.duration / root.span * parent.width;
 +                                height: parent.height;
-+                                commands: clip.wave;
-+                                gain: clip.volume;
++                                commands: part.wave;
++                                gain: part.volume;
 +                                tint: Editor.tracks[clip.row].muted ? Theme.fg-muted : Theme.wave;
 +                            }
 +                            Rectangle {
@@ -3159,10 +3403,10 @@ index 0000000..43bc634
 +                            value: self.level;
 +                            changed level => { self.value = self.level; }
 +                            accessible-label: clip.name + " volume";
-+                            changed(v) => { Editor.clip-volume(clip.id, v / 100); }
++                            changed(v) => { root.volume(clip.id, v / 100); }
 +                        }
 +                        Text { width: 46px; text: "\{round(clip.volume * 100)}%"; color: Theme.fg; }
-+                        NativeButton { text: "Reset"; enabled: abs(clip.volume - 1) > 0.001; clicked => { Editor.clip-volume(clip.id, 1); } }
++                        NativeButton { text: "Reset"; enabled: abs(clip.volume - 1) > 0.001; clicked => { root.volume(clip.id, 1); } }
 +                    }
 +                }
 +            }
@@ -3173,19 +3417,35 @@ index 0000000..43bc634
 +                x: 22px;
 +                width: parent.width - 44px;
 +                background: Theme.field;
-+                property <int> count: Math.max(1, Math.ceil(self.width / 116px));
-+                for i in (root.strip.frames > 0 ? rail.count : 0): Image {
-+                    x: i * rail.width / rail.count;
-+                    width: rail.width / rail.count + 1px;
++                for part in Editor.clips: segment := Rectangle {
++                    visible: part.kind == ClipKind.video;
++                    x: part.start / root.span * rail.width;
++                    width: part.duration / root.span * rail.width;
 +                    height: rail.height;
-+                    source: root.strip.image;
-+                    image-fit: cover;
-+                    source-clip-x: Math.clamp(Math.floor(root.strip.frames *
-+                        (root.strip.start + root.strip.span * (i + 0.5) / rail.count)),
-+                        0, root.strip.frames - 1) * root.strip.frame-width;
-+                    source-clip-y: 0;
-+                    source-clip-width: root.strip.frame-width;
-+                    source-clip-height: root.strip.height;
++                    clip: true;
++                    property <int> count: part.kind == ClipKind.video ? max(1, ceil(self.width / 116px)) : 0;
++                    property <int> tiles: max(1, self.count);
++                    for i in (part.strip.frames > 0 ? segment.count : 0): Image {
++                        x: i * parent.width / parent.tiles;
++                        width: parent.width / parent.tiles + 1px;
++                        height: rail.height;
++                        source: part.strip.image;
++                        image-fit: cover;
++                        source-clip-x: clamp(floor(part.strip.frames *
++                            (part.strip.start + part.strip.span * (i + 0.5) / parent.tiles)),
++                            0, part.strip.frames - 1) * part.strip.frame-width;
++                        source-clip-y: 0;
++                        source-clip-width: part.strip.frame-width;
++                        source-clip-height: part.strip.height;
++                    }
++                    if part.start > 0: Rectangle { x: 0; width: 3px; background: Theme.accent; }
++                }
++                if root.selecting: Rectangle {
++                    x: root.left-edge / root.span * rail.width;
++                    width: max(3px, root.selected / root.span * rail.width);
++                    background: #ef484875;
++                    border-color: #ff7979;
++                    border-width: 2px;
 +                }
 +                Rectangle { width: keep.x; background: #000b; }
 +                Rectangle { x: keep.x + keep.width; width: parent.width - self.x; background: #000b; }
@@ -3261,23 +3521,31 @@ index 0000000..43bc634
 +            padding-right: 14px;
 +            cross-axis-alignment: center;
 +            spacing: 8px;
-+            Button { label: "Undo"; glyph: Glyph.undo; enabled: Editor.can-undo; ghost: true; clicked => { Editor.undo(); } }
-+            if Editor.clips.length > 1: Button {
++            Button { label: "Undo"; square: root.width < 840px; glyph: Glyph.undo; enabled: Editor.can-undo; ghost: true; clicked => { Editor.undo(); } }
++            if Editor.tracks.length > 1: Button {
 +                label: root.mixer ? "Hide audio" : "Audio";
 +                glyph: Glyph.volume;
 +                clicked => { root.mixer = !root.mixer; }
 +            }
-+            Button { label: "Redo"; glyph: Glyph.redo; enabled: Editor.can-redo; ghost: true; clicked => { Editor.redo(); } }
++            Button { label: "Redo"; square: root.width < 840px; glyph: Glyph.redo; enabled: Editor.can-redo; ghost: true; clicked => { Editor.redo(); } }
 +            Rectangle { horizontal-stretch: 1; }
-+            Text {
-+                visible: root.width > 800px;
-+                text: "Drag either edge to trim";
-+                vertical-alignment: center;
-+                color: Theme.fg-muted;
++            if !root.selecting: Button {
++                label: root.portrait ? "Source size" : "Vertical 9:16";
++                clicked => { root.format(!root.portrait); }
++            }
++            Button {
++                label: root.selecting ? "Cancel" : "Mark cut";
++                clicked => { root.from = root.selecting ? -1 : root.cursor; }
++            }
++            if root.selecting: Button {
++                label: root.selected + 0.00001 < root.minimum ? "Choose end" : "Remove " + round(root.selected * 100) / 100 + " s";
++                enabled: root.selected + 0.00001 >= root.minimum && root.span - root.selected >= root.minimum;
++                primary: true;
++                clicked => { root.remove(root.left-edge, root.right-edge); root.from = -1; }
 +            }
 +            Rectangle { horizontal-stretch: 1; }
-+            Button { label: "Set start   I"; enabled: root.inside; clicked => { root.trim(true, root.cursor); } }
-+            Button { label: "Set end   O"; enabled: root.inside; clicked => { root.trim(false, root.cursor); } }
++            if !root.selecting: Button { label: "Set start   I"; enabled: root.inside; clicked => { root.trim(true, root.cursor); } }
++            if !root.selecting: Button { label: "Set end   O"; enabled: root.inside; clicked => { root.trim(false, root.cursor); } }
 +        }
 +    }
 +}
@@ -3294,6 +3562,18 @@ index df005bf..d2a5b19 100644
      in property <string> text;
      in property <string> placeholder;
      /// Set into a panel rather than standing on the page: a well with the
+diff --git a/src/crates/concat/ui/timeline/model.slint b/src/crates/concat/ui/timeline/model.slint
+index a64a06e..18628fe 100644
+--- a/src/crates/concat/ui/timeline/model.slint
++++ b/src/crates/concat/ui/timeline/model.slint
+@@ -145,6 +145,7 @@ export struct ClipData {
+     has-audio: bool,
+     /// The frames a picture clip tiles along its body; `frames` is 0 when
+     /// there are none yet.
++    quick-first: bool,
+     strip: StripData,
+ }
+ 
 diff --git a/src/crates/concat/ui/title-bar.slint b/src/crates/concat/ui/title-bar.slint
 index 8fd3bcd..1a8df65 100644
 --- a/src/crates/concat/ui/title-bar.slint
