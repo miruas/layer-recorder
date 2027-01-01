@@ -16,6 +16,13 @@ use std::{
     thread,
     time::Duration,
 };
+/// A healthy producer emits a closed segment well inside this window (2 s segments).
+pub const SEGMENT_STALL_SECONDS: f64 = 10.;
+/// True when no new media arrived for the whole stall window. Old segments being pruned
+/// or archived is unrelated: only newly written rows move `last_new_segment_at`.
+fn segment_stalled(elapsed: f64, last_new_segment_at: f64) -> bool {
+    elapsed - last_new_segment_at >= SEGMENT_STALL_SECONDS
+}
 pub struct Recorder {
     pub running: bool,
     pub replay: bool,
@@ -36,6 +43,9 @@ pub struct Recorder {
     config: Value,
     program: String,
     revision: u64,
+    audio_groups: Vec<audio::Group>,
+    audio_candidates: BTreeMap<(String, String), f64>,
+    audio_orphans: BTreeMap<String, f64>,
     identity: Value,
     last_identity: f64,
     last_spawn: BTreeMap<String, f64>,
@@ -73,6 +83,9 @@ impl Recorder {
             config,
             program: String::new(),
             revision: u64::MAX,
+            audio_groups: Vec::new(),
+            audio_candidates: BTreeMap::new(),
+            audio_orphans: BTreeMap::new(),
             identity: json!({"application":"Desktop","shortcut_error":""}),
             last_identity: 0.,
             last_spawn: BTreeMap::new(),
@@ -100,14 +113,15 @@ impl Recorder {
             .tracks
             .iter_mut()
             .map(|t| {
-                let active = t.alive();
+                let active = !t.stopping && t.alive();
                 let mut meta = t.meta.clone();
+                if let Some(fields) = meta.as_object_mut() { fields.remove("hotplug_fingerprint"); }
                 meta["id"] = json!(t.id);
                 meta["active"] = json!(active);
                 meta
             })
             .collect();
-        json!({"engine":"rust-gsr","protocol_version":1,"gsr_mode":self.gsr_mode,"running":self.running,"replay":self.replay,"recording":self.record_start.is_some(),"buffer_storage":"ram","buffer_directory":self.root,"buffer_seconds":elapsed.min(self.buffer_limit).max(0.),"paused":self.record_start.is_some() && self.recording_timeline.paused(),"record_seconds":self.record_start.map(|start|self.recording_timeline.duration(start,elapsed)).unwrap_or(0.),"sources":sources,"audio_mode":self.audio_mode,"warnings":self.warnings,"display_inventory_error":self.video_inventory_error,"errors":self.errors.iter().rev().take(10).rev().collect::<Vec<_>>(),"last_project":self.last_project,"cache_bytes":self.tracks.iter().map(Track::cache_bytes).sum::<u64>(),"shortcut_error":self.identity["shortcut_error"],"integrations":self.identity["integrations"]})
+        json!({"engine":"rust-gsr","protocol_version":1,"gsr_mode":self.gsr_mode,"running":self.running,"replay":self.replay,"recording":self.record_start.is_some(),"buffer_storage":"ram","buffer_directory":self.root,"buffer_seconds":elapsed.min(self.buffer_limit).max(0.),"paused":self.record_start.is_some() && self.recording_timeline.paused(),"record_seconds":self.record_start.map(|start|self.recording_timeline.duration(start,elapsed)).unwrap_or(0.),"sources":sources,"audio_mode":self.audio_mode,"warnings":self.warnings,"display_inventory_error":self.video_inventory_error,"errors":self.errors.iter().rev().take(10).rev().collect::<Vec<_>>(),"last_project":self.last_project,"cache_bytes":if self.running {self.tracks.iter().map(Track::cache_bytes).sum::<u64>()} else {0},"shortcut_error":self.identity["shortcut_error"],"integrations":self.identity["integrations"]})
     }
     pub(crate) fn error(&mut self, error: String) {
         if self.errors.last() != Some(&error) {
@@ -144,17 +158,15 @@ impl Recorder {
         self.video_retries.clear();
         self.video_generations.clear();
         self.video_inventory_error.clear();
+        self.audio_groups.clear();
+        self.audio_candidates.clear();
+        self.audio_orphans.clear();
         self.last_video_poll = now();
+        // Allocate a fresh, private spool instead of reusing a guessed path.
+        let spool = tempfile::Builder::new().prefix("recording-").tempdir_in(&self.cache)?;
+        buffer_storage::check_private(spool.path())?;
         self.root = Some(buffer_storage::create()?);
-        self.archive = Some(self.cache.join(format!(
-                "recording-{}",
-                self.root
-                    .as_ref()
-                    .unwrap()
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-            )));
+        self.archive = Some(spool.keep());
         self.origin = now();
         let result = (|| -> Result<()> {
             for p in plan["tracks"].as_array().context("Capture plan tracks")? {
@@ -230,68 +242,125 @@ impl Recorder {
     }
     fn discover_audio(&mut self) -> Result<()> {
         let Some(monitor) = &self.monitor else { return Ok(()); };
-        let (groups, revision, error) = {
+        // Read revision and nodes under the same lock. Reconcile even when
+        // nothing changed, so a stable selector or a crashed source can retry.
+        let error = {
             let graph = monitor.state.lock().unwrap();
-            (
-                audio::groups(&graph.nodes),
-                graph.revision,
-                graph.error.clone(),
-            )
+            if graph.revision != self.revision {
+                self.audio_groups = audio::groups(&graph.nodes);
+                self.revision = graph.revision;
+            }
+            graph.error.clone()
         };
         if !error.is_empty() {
             self.error(error);
         }
-        if revision == self.revision {
-            return Ok(());
-        }
-        self.revision = revision;
+        let groups = &self.audio_groups;
         let elapsed = now() - self.origin;
+        audio::observe_candidates(&mut self.audio_candidates, groups, elapsed);
         // Retire only our encoders; GSR's passive links never replace speaker routes.
-        for t in self
-            .tracks
-            .iter_mut()
-            .filter(|t| t.meta["type"] == "audio" && !t.closed)
-        {
-            let group = groups
-                .iter()
-                .find(|g| g.key == t.key && g.selector == t.selector);
-            interval(&mut t.activity, group.is_some_and(|g| g.active), elapsed);
-            interval(&mut t.presence, group.is_some(), elapsed);
-            if group.is_none() || !t.alive() {
-                t.meta["retired_at"] = json!(elapsed);
-                t.stop()?;
+        // A disappearing selector is not retired here: a transient graph change must let
+        // the running track survive, and the replacement is spawned before it is closed.
+        for index in 0..self.tracks.len() {
+            if self.tracks[index].meta["type"] != "audio"
+                || self.tracks[index].closed
+                || self.tracks[index].stopping
+            {
+                continue;
+            }
+            let (key, selector) = {
+                let track = &self.tracks[index];
+                (track.key.clone(), track.selector.clone())
+            };
+            let group = groups.iter().find(|g| g.key == key && g.selector == selector);
+            let (active, present) = (group.is_some_and(|g| g.active), group.is_some());
+            let alive = self.tracks[index].alive();
+            {
+                let track = &mut self.tracks[index];
+                interval(&mut track.activity, active, elapsed);
+                interval(&mut track.presence, present, elapsed);
+            }
+            let id = self.tracks[index].id.clone();
+            if !alive {
+                // A producer that already exited must be finalized now so the tick's
+                // error pass reports it as retired media, not as a live failure.
+                self.tracks[index].meta["retired_at"] = json!(elapsed);
+                self.tracks[index].request_stop();
+                self.tracks[index].reap();
+                self.audio_orphans.remove(&id);
+            } else if present {
+                self.audio_orphans.remove(&id);
+            } else {
+                self.audio_orphans.entry(id).or_insert(elapsed);
             }
         }
-        for mut g in groups {
-            if self
-                .tracks
-                .iter_mut()
-                .any(|t| t.key == g.key && t.selector == g.selector && t.alive())
-            {
+        // Spawn only selectors that stayed stable across the whole window.
+        for group in groups {
+            if self.tracks.iter().any(|t| {
+                t.meta["type"] == "audio"
+                    && !t.closed
+                    && !t.stopping
+                    && t.key == group.key
+                    && t.selector == group.selector
+            }) {
+                continue;
+            }
+            if !audio::selector_stable(&self.audio_candidates, group, elapsed) {
                 continue;
             }
             if self
                 .last_spawn
-                .get(&g.key)
+                .get(&group.key)
                 .is_some_and(|last| elapsed - last < 3.)
             {
                 continue;
             }
-            self.last_spawn.insert(g.key.clone(), elapsed);
-            let mut command=vec![self.program.clone(),"-a".into(),g.selector.clone(),"-ac".into(),"opus".into(),"-ab".into(),"256".into(),"-c".into(),"segment".into(),"-ffmpeg-opts".into(),"segment_time=2;segment_format=matroska;segment_list={list};reset_timestamps=1;segment_format_options=cluster_time_limit=250:flush_packets=1".into(),"-write-first-frame-ts".into(),"yes".into(),"-o".into(),"{output}".into(),"-v".into(),"no".into()];
+            self.last_spawn.insert(group.key.clone(), elapsed);
+            let mut command=vec![self.program.clone(),"-a".into(),group.selector.clone(),"-ac".into(),"opus".into(),"-ab".into(),"256".into(),"-c".into(),"segment".into(),"-ffmpeg-opts".into(),"segment_time=2;segment_format=matroska;segment_list={list};reset_timestamps=1;segment_format_options=cluster_time_limit=250:flush_packets=1".into(),"-write-first-frame-ts".into(),"yes".into(),"-o".into(),"{output}".into(),"-v".into(),"no".into()];
             configure_audio(&mut command, &self.config)?;
-            g.meta["audio_codec"] = json!(self.config["capture_advanced"]["audio_codec"].as_str().unwrap_or("opus"));
+            let mut meta = group.meta.clone();
+            meta["audio_codec"] = json!(self.config["capture_advanced"]["audio_codec"].as_str().unwrap_or("opus"));
             let mut track = Track::spawn(
                 self.root.as_ref().unwrap(),
                 self.origin,
-                g.key,
-                g.meta,
+                group.key.clone(),
+                meta,
                 &command,
-                g.selector,
+                group.selector.clone(),
             )?;
-            interval(&mut track.activity, g.active, elapsed);
+            interval(&mut track.activity, group.active, elapsed);
             interval(&mut track.presence, true, elapsed);
             self.tracks.push(track);
+        }
+        // Retire a superseded track only once the change persisted and its replacement has
+        // been running long enough, so no audio is lost during a reconfiguration.
+        for index in 0..self.tracks.len() {
+            if self.tracks[index].meta["type"] != "audio" || self.tracks[index].closed {
+                continue;
+            }
+            let id = self.tracks[index].id.clone();
+            let Some(since) = self.audio_orphans.get(&id).copied() else {
+                continue;
+            };
+            let (key, selector) = {
+                let track = &self.tracks[index];
+                (track.key.clone(), track.selector.clone())
+            };
+            let successor = self.tracks.iter().any(|other| {
+                !other.closed
+                    && !other.stopping
+                    && other.id != id
+                    && other.meta["type"] == "audio"
+                    && other.key == key
+                    && other.selector != selector
+                    && elapsed - other.offset >= audio::SUCCESSOR_GRACE
+            });
+            let gone = !groups.iter().any(|g| g.key == key);
+            if audio::orphan_ready(since, elapsed, successor, gone) {
+                self.tracks[index].meta["retired_at"] = json!(elapsed);
+                self.tracks[index].request_stop();
+                self.audio_orphans.remove(&id);
+            }
         }
         Ok(())
     }
@@ -370,16 +439,19 @@ impl Recorder {
                 }
             }
         }
-        // Back off crashing producers, but clear a source's retry budget after
-        // it survives one complete segment. Retired sources keep their media.
+        // Back off crashing producers, but clear a source's retry budget as soon as new
+        // media arrives. Freshness comes from newly observed segments, never from the
+        // first file: pruning and archiving old segments must not look like a stall.
         for track in self.tracks.iter_mut().filter(|t| t.meta["type"]=="video" && !t.closed) {
             if track.alive() {
-                let ready=track.path.join("%08d.mkv.ts").is_file() && track.path.join("00000000.mkv").metadata().is_ok_and(|m|m.len()>500);
-                if ready && time-self.origin-track.offset > 3. { self.video_retries.remove(&track.key); }
-                else if !ready && time-self.origin-track.offset > 10. {
+                track.refresh_segments()?;
+                let age = time - self.origin - track.offset;
+                let stalled = segment_stalled(time - self.origin, track.last_new_segment_at);
+                if !stalled && age > 3. { self.video_retries.remove(&track.key); }
+                else if stalled && age > SEGMENT_STALL_SECONDS {
                     let count=self.video_retries.get(&track.key).map(|v|v.0).unwrap_or(0)+1;
                     self.video_retries.insert(track.key.clone(),(count,time+hotplug::retry_delay(count)));
-                    self.video_inventory_error=format!("{}: no capture frames arrived within ten seconds; retrying.",track.meta["name"].as_str().unwrap_or("Display"));
+                    self.video_inventory_error=format!("{}: no new segments arrived within ten seconds; retrying.",track.meta["name"].as_str().unwrap_or("Display"));
                     track.meta["retired_at"]=json!(time-self.origin);track.stop()?;
                 }
             } else if track.meta["hotplug_dead"] != true {
@@ -398,8 +470,10 @@ impl Recorder {
             return;
         }
         let result = (|| -> Result<()> {
-            self.discover_audio()?;
-            self.discover_video()?;
+            for t in &mut self.tracks { t.reap(); }
+            // A failing device must not prevent other tracks from being pruned.
+            if let Err(e) = self.discover_audio() { self.error(format!("Audio discovery: {e:#}")); }
+            if let Err(e) = self.discover_video() { self.error(format!("Display discovery: {e:#}")); }
             let root = self.root.as_ref().context("RAM root")?;
             if buffer_storage::free_bytes(root)? < MIN_FREE
                 || self.record_start.is_some()
@@ -420,12 +494,16 @@ impl Recorder {
             let archive = self.archive.as_ref().context("Recording spool")?.clone();
             let mut errors = vec![];
             for t in &mut self.tracks {
-                t.prune(
+                if let Err(e) = t.prune(
                     cutoff,
-                    self.record_start.map(|_| elapsed - self.buffer_limit - 6.),
+                    // Record-only sessions need only the muxer safety margin
+                    // in RAM. Concurrent replay retains the configured window.
+                    self.record_start.map(|_| elapsed - 6. - if self.replay { self.buffer_limit } else { 0. }),
                     &archive,
-                )?;
-                if !t.closed && !t.alive() && !t.reported {
+                ) {
+                    errors.push(format!("Segment storage ({}): {e:#}", t.id));
+                }
+                if !t.closed && !t.stopping && !t.alive() && !t.reported {
                     t.reported = true;
                     errors.push(t.error());
                 }
@@ -464,7 +542,7 @@ impl Recorder {
                 .context("Session root")?
                 .join("session.json"),
             &json!({"created":chrono::Local::now().to_rfc3339(),"sources":sources,
-                "recording_start":self.record_start,"recording_paused":self.recording_timeline.paused(),
+                "recording_spool":self.archive,"recording_start":self.record_start,"recording_paused":self.recording_timeline.paused(),
                 "recording_spans":self.record_start.map(|s|self.recording_timeline.spans(s,now()-self.origin))}),
         )
     }
@@ -658,8 +736,8 @@ impl Recorder {
                     if !t.alive() || t.offset >= end {
                         continue;
                     }
-                    let rows = t.segments(false)?;
-                    if rows.last().is_none_or(|r| t.offset + r.end < end) {
+                    t.refresh_segments()?;
+                    if t.rows.back().is_none_or(|r| t.offset + r.end < end) {
                         covered = false;
                     }
                 }
@@ -688,7 +766,11 @@ impl Recorder {
             chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"),
             &util::id()[..5]
         ));
-        fs::create_dir_all(folder.join("media"))?;
+        fs::create_dir_all(folder.parent().unwrap())?;
+        let mut private = fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(&folder)?;
+        private.create(folder.join("media"))?;
         let staging = folder.join(".staging");
         fs::create_dir(&staging)?;
         let mut project = json!({"format":"katman","version":1,"id":util::id(),"name":application,"application":application,"kind":kind,"created":chrono::Local::now().to_rfc3339(),"duration":end-start,"sources":[],"sections":[],"warnings":self.errors.iter().chain(self.warnings.iter()).collect::<Vec<_>>()});
@@ -798,18 +880,16 @@ fn save_track(
     folder: &Path,
     staging: &Path,
 ) -> Result<Option<Value>> {
-    let selected: Vec<_> = t
-        .segments(true)?
-        .into_iter()
-        .filter(|r| r.path.exists() && t.offset + r.end > start && t.offset + r.start < end)
-        .collect();
+    let selected = t.snapshot_segments(start, end)?;
     if selected.is_empty() {
         return Ok(None);
     }
     let mut copies = vec![];
     for (i, row) in selected.iter().enumerate() {
         let copied = staging.join(format!("{}-{i}.mkv", t.id));
-        fs::copy(&row.path, &copied)?;
+        let mut input = crate::track::open_segment(&row.path)?;
+        let mut output = fs::File::create_new(&copied)?;
+        std::io::copy(&mut input, &mut output)?;
         if fs::metadata(&copied)?.len() > 500 {
             copies.push((copied, row.start));
         }
@@ -822,7 +902,7 @@ fn save_track(
         &listing,
         copies
             .iter()
-            .map(|(p, _)| format!("file '{}'", p.to_string_lossy().replace('\'', "'\\''")))
+            .map(|(p, _)| format!("file '{}'", p.file_name().unwrap().to_string_lossy()))
             .collect::<Vec<_>>()
             .join("\n"),
     )?;
@@ -838,7 +918,7 @@ fn save_track(
             "-f",
             "concat",
             "-safe",
-            "0",
+            "1",
             "-i",
         ]
         .map(str::to_string)
@@ -980,7 +1060,7 @@ mod tests {
         fs::write(t.path.join("segments.csv"), listing).unwrap();
         t.prune(-1., Some(2.5), disk.path()).unwrap();
         assert_ne!(t.rows[0].path.parent(), t.rows[1].path.parent());
-        let folder = disk.path().join("project");
+        let folder = disk.path().join("QA project 'quoted'");
         fs::create_dir_all(folder.join("media")).unwrap();
         let staging = folder.join(".staging");
         fs::create_dir(&staging).unwrap();
@@ -1008,6 +1088,41 @@ mod tests {
         let frame = util::run(&args, 20).unwrap();
         assert!(frame[2] > 200 && frame[0] < 30);
         assert!(t.rows.iter().all(|r| r.path.exists()));
+        t.stop().unwrap();
+        fs::remove_dir_all(ram).unwrap();
+    }
+    #[test]
+    fn watchdog_ignores_pruning_but_fires_on_a_real_stall() {
+        let ram = buffer_storage::create().unwrap();
+        let mut t = Track::spawn(
+            &ram,
+            now(),
+            "display:QA".into(),
+            json!({"type":"video","name":"QA","width":64,"height":64}),
+            &["sleep".into(), "60".into()],
+            String::new(),
+        )
+        .unwrap();
+        t.offset = 0.;
+        t.last_new_segment_at = 0.;
+        let mut listing = String::new();
+        for i in 0..3 {
+            let path = t.path.join(format!("{i:08}.mkv"));
+            fs::write(&path, vec![3u8; 2048]).unwrap();
+            listing.push_str(&format!("{},{},{}\n", path.display(), i * 2, i * 2 + 2));
+        }
+        fs::write(t.path.join("segments.csv"), listing).unwrap();
+        t.refresh_segments().unwrap();
+        assert_eq!(t.rows.len(), 3);
+        let fresh = t.last_new_segment_at;
+        // The ~300 s ring rotation removes the first segment while the encoder is fine.
+        t.prune(4., None, &ram).unwrap();
+        assert!(!t.path.join("00000000.mkv").exists());
+        assert!(!segment_stalled(now() - t.origin, t.last_new_segment_at));
+        assert_eq!(t.last_new_segment_at, fresh);
+        // A producer that truly stops emitting media is still reported.
+        t.last_new_segment_at = (now() - t.origin) - SEGMENT_STALL_SECONDS - 1.;
+        assert!(segment_stalled(now() - t.origin, t.last_new_segment_at));
         t.stop().unwrap();
         fs::remove_dir_all(ram).unwrap();
     }

@@ -3,6 +3,7 @@ use crate::util::{id, log_tail, now};
 use anyhow::Result;
 use serde_json::Value;
 use std::{
+    collections::VecDeque,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     os::unix::process::CommandExt,
@@ -16,6 +17,7 @@ pub struct Segment {
     pub path: PathBuf,
     pub start: f64,
     pub end: f64,
+    bytes: u64,
 }
 pub struct Track {
     pub id: String,
@@ -26,8 +28,17 @@ pub struct Track {
     pub origin: f64,
     pub producer: Child,
     pub closed: bool,
+    pub stopping: bool,
+    stop_deadline: Option<Instant>,
+    /// Elapsed (`now() - origin`) of the last newly observed closed segment. Pruning or
+    /// archiving old files never touches this clock; only real new media advances it.
+    pub last_new_segment_at: f64,
     pub reported: bool,
-    pub rows: Vec<Segment>,
+    pub rows: VecDeque<Segment>,
+    // Closed segments are chronological: disk prefix, then RAM suffix.
+    spooled: usize,
+    ram_bytes: u64,
+    next_file: u64,
     csv_offset: u64,
     pending: String,
     pub activity: Vec<(f64, Option<f64>)>,
@@ -57,7 +68,10 @@ impl Track {
             .create(true)
             .append(true)
             .open(path.join("capture.log"))?;
-        let mut cmd = Command::new(&argv[0]);
+        let Some(program) = argv.first().filter(|p| !p.is_empty()) else {
+            anyhow::bail!("Capture source has no producer");
+        };
+        let mut cmd = Command::new(program);
         cmd.args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -83,8 +97,14 @@ impl Track {
             origin,
             producer,
             closed: false,
+            stopping: false,
+            stop_deadline: None,
+            last_new_segment_at: offset,
             reported: false,
-            rows: Vec::new(),
+            rows: VecDeque::new(),
+            spooled: 0,
+            ram_bytes: 0,
+            next_file: 0,
             csv_offset: 0,
             pending: String::new(),
             activity: Vec::new(),
@@ -120,10 +140,51 @@ impl Track {
             thread::sleep(Duration::from_millis(20));
         }
         self.closed = true;
-        self.segments(false)?;
+        self.stopping = false;
+        self.stop_deadline = None;
+        self.refresh_segments()?;
         Ok(())
     }
-    pub fn segments(&mut self, include_active: bool) -> Result<Vec<Segment>> {
+    /// Ask the producer to exit without blocking the caller. `reap` finalizes it later,
+    /// so a slow encoder can never stall the daemon tick.
+    pub fn request_stop(&mut self) {
+        if self.closed || self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.stop_deadline = Some(Instant::now() + Duration::from_secs(10));
+        if self.producer.try_wait().ok().flatten().is_none() {
+            unsafe {
+                libc::kill(self.producer.id() as i32, libc::SIGINT);
+            }
+        }
+    }
+    /// Finalize an asynchronous stop; true once the track is closed.
+    pub fn reap(&mut self) -> bool {
+        if self.closed {
+            return true;
+        }
+        if !self.stopping {
+            return false;
+        }
+        let exited = matches!(self.producer.try_wait(), Ok(Some(_)));
+        if !exited {
+            if !self
+                .stop_deadline
+                .is_some_and(|deadline| Instant::now() > deadline)
+            {
+                return false;
+            }
+            let _ = self.producer.kill();
+            let _ = self.producer.wait();
+        }
+        self.closed = true;
+        self.stopping = false;
+        self.stop_deadline = None;
+        let _ = self.refresh_segments();
+        true
+    }
+    pub fn refresh_segments(&mut self) -> Result<()> {
         if let Ok(s) = fs::read_to_string(self.path.join("%08d.mkv.ts")) {
             if let Some(t) = s
                 .lines()
@@ -152,13 +213,25 @@ impl Track {
                     if r.len() != 3 {
                         continue;
                     }
-                    let Some(name) = Path::new(&r[0]).file_name() else {
+                    let Some(name) = Path::new(&r[0]).file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
+                    let Some(number) = segment_number(name) else {
+                        continue;
+                    };
+                    if number < self.next_file {
+                        continue;
+                    }
                     if let (Ok(start), Ok(end)) = (r[1].parse::<f64>(), r[2].parse::<f64>()) {
                         if start.is_finite() && end.is_finite() && end >= start {
-                            self.rows.push(Segment {
-                                path: self.path.join(name),
+                            let path = self.path.join(name);
+                            let bytes = fs::symlink_metadata(&path).map_or(0, |m| m.len());
+                            self.ram_bytes = self.ram_bytes.saturating_add(bytes);
+                            self.last_new_segment_at = now() - self.origin;
+                            self.next_file = number + 1;
+                            self.rows.push_back(Segment {
+                                path,
+                                bytes,
                                 start,
                                 end,
                             });
@@ -167,28 +240,42 @@ impl Track {
                 }
             }
         }
-        let mut rows = self.rows.clone();
-        if include_active {
-            let mut extras: Vec<PathBuf> = fs::read_dir(&self.path)?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.extension().is_some_and(|e| e == "mkv")
-                        && !rows.iter().any(|r| r.path.file_name() == p.file_name())
-                })
-                .collect();
-            extras.sort();
-            for path in extras {
-                let start = rows.last().map(|r| r.end).unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|x| x.to_str())
-                        .and_then(|x| x.parse::<f64>().ok())
-                        .unwrap_or(0.)
-                        * 2.
-                });
+        Ok(())
+    }
+
+    // Only copy the requested time range. A replay during a long recording
+    // should not allocate paths for the whole disk spool.
+    pub fn snapshot_segments(&mut self, start: f64, end: f64) -> Result<Vec<Segment>> {
+        self.refresh_segments()?;
+        let first = self
+            .rows
+            .partition_point(|row| self.offset + row.end <= start);
+        let mut rows: Vec<_> = self
+            .rows
+            .range(first..)
+            .take_while(|row| self.offset + row.start < end)
+            .cloned()
+            .collect();
+        let mut next = self.rows.back().map(|row| row.end);
+        if next.is_some_and(|t| self.offset + t >= end) {
+            return Ok(rows);
+        }
+        // The index is written on close. Only a newer numbered file can be live.
+        let mut extras: Vec<_> = fs::read_dir(&self.path)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|e| Some((segment_number(e.file_name().to_str()?)?, e.path())))
+            .filter(|(n, _)| *n >= self.next_file)
+            .collect();
+        extras.sort_unstable();
+        for (n, path) in extras {
+            let start = next.take().unwrap_or(n as f64 * 2.);
+            if self.offset + start < end {
                 rows.push(Segment {
                     path,
                     start,
                     end: f64::INFINITY,
+                    bytes: 0,
                 });
             }
         }
@@ -200,28 +287,43 @@ impl Track {
         archive_before: Option<f64>,
         archive: &Path,
     ) -> Result<()> {
-        self.segments(false)?;
-        let mut kept = Vec::new();
-        for mut row in self.rows.drain(..) {
-            if self.offset + row.end < cutoff {
-                if row.path.exists() {
-                    fs::remove_file(row.path)?;
-                }
-                continue;
+        self.refresh_segments()?;
+        // Never drain the index before fallible I/O. A full disk must
+        // leave the current row and all remaining media available for retry.
+        while let Some(row) = self.rows.front() {
+            if self.offset + row.end >= cutoff {
+                break;
             }
-            if archive_before.is_some_and(|time| self.offset + row.end < time)
-                && row.path.parent() == Some(self.path.as_path())
-            {
+            match fs::remove_file(&row.path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            if self.spooled == 0 {
+                self.ram_bytes = self.ram_bytes.saturating_sub(row.bytes);
+            } else {
+                self.spooled -= 1;
+            }
+            self.rows.pop_front();
+        }
+        if let Some(before) = archive_before {
+            while let Some(row) = self.rows.get_mut(self.spooled) {
+                if self.offset + row.end >= before {
+                    break;
+                }
                 let parent = archive.join(&self.id);
                 fs::create_dir_all(&parent)?;
                 let target = parent.join(row.path.file_name().unwrap());
-                fs::copy(&row.path, &target)?;
+                let mut file = tempfile::NamedTempFile::new_in(&parent)?;
+                let mut source = open_segment(&row.path)?;
+                std::io::copy(&mut source, file.as_file_mut())?;
+                file.persist(&target)?;
                 fs::remove_file(&row.path)?;
                 row.path = target;
+                self.ram_bytes = self.ram_bytes.saturating_sub(row.bytes);
+                self.spooled += 1;
             }
-            kept.push(row);
         }
-        self.rows = kept;
         for intervals in [&mut self.activity, &mut self.presence] {
             intervals.retain(|(_, end)| end.is_none_or(|end| end >= cutoff));
         }
@@ -244,16 +346,31 @@ impl Track {
         )
     }
     pub fn cache_bytes(&self) -> u64 {
-        fs::read_dir(&self.path)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().is_some_and(|x| x == "mkv"))
-            .filter_map(|e| e.metadata().ok())
-            .map(|m| m.len())
-            .sum()
+        // Closed files are immutable. Stat only the file being written.
+        let active = self.path.join(format!("{:08}.mkv", self.next_file));
+        self.ram_bytes
+            .saturating_add(fs::symlink_metadata(active).map_or(0, |m| m.len()))
     }
+}
+
+fn segment_number(name: &str) -> Option<u64> {
+    let stem = name.strip_suffix(".mkv")?;
+    if !(8..=16).contains(&stem.len()) || !stem.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    stem.parse().ok()
+}
+
+pub fn open_segment(path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !f.metadata()?.is_file() {
+        anyhow::bail!("Expected a regular capture segment");
+    }
+    Ok(f)
 }
 impl Drop for Track {
     fn drop(&mut self) {
@@ -330,19 +447,79 @@ mod storage_tests {
         t.offset = 0.;
         let p = t.path.join("segments.csv");
         fs::write(&p, "00000000.mkv,0,2\n00000001.mkv,2,").unwrap();
-        assert_eq!(t.segments(false).unwrap().len(), 1);
+        t.refresh_segments().unwrap();
+        assert_eq!(t.rows.len(), 1);
         OpenOptions::new()
             .append(true)
             .open(p)
             .unwrap()
             .write_all(b"4\n")
             .unwrap();
-        assert_eq!(t.segments(false).unwrap().len(), 2);
-        assert_eq!(t.segments(false).unwrap().len(), 2);
+        t.refresh_segments().unwrap();
+        assert_eq!(t.rows.len(), 2);
+        t.refresh_segments().unwrap();
+        assert_eq!(t.rows.len(), 2);
         t.meta = serde_json::json!({"type":"audio","kind":"application"});
         interval(&mut t.presence, true, 0.);
         interval(&mut t.presence, false, 10.);
         assert!(t.active_in(0., 20.));
         assert!(!t.active_in(60., 120.));
+    }
+    #[test]
+    fn failing_spool_preserves_queue_and_cache_accounting() {
+        let root = tempfile::tempdir().unwrap();
+        let mut t = track(root.path());
+        t.offset = 0.;
+        for i in 0..3 {
+            fs::write(t.path.join(format!("{i:08}.mkv")), [0; 100]).unwrap();
+        }
+        fs::write(
+            t.path.join("segments.csv"),
+            "00000000.mkv,0,2\n00000001.mkv,2,4\n",
+        )
+        .unwrap();
+        let conflict = root.path().join("not-a-dir");
+        fs::write(&conflict, "keep").unwrap();
+        assert!(t.prune(-1., Some(3.), &conflict).is_err());
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.cache_bytes(), 300);
+        assert!(t.rows.iter().all(|r| r.path.is_file()));
+        let spool = tempfile::tempdir().unwrap();
+        t.prune(-1., Some(3.), spool.path()).unwrap();
+        assert_eq!(t.cache_bytes(), 200);
+        let selection = t.snapshot_segments(2., 5.).unwrap();
+        assert_eq!(selection.len(), 2);
+        assert_eq!(selection[0].start, 2.);
+        assert_eq!(selection[1].start, 4.);
+        t.prune(5., None, spool.path()).unwrap();
+        assert_eq!(t.cache_bytes(), 100);
+    }
+
+    #[test]
+    fn ignores_unrelated_files_and_refuses_symlink_media() {
+        let root = tempfile::tempdir().unwrap();
+        let mut t = track(root.path());
+        let note = t.path.join("note.mkv");
+        fs::write(&note, "keep").unwrap();
+        let link = t.path.join("00000000.mkv");
+        std::os::unix::fs::symlink(&note, &link).unwrap();
+        assert!(open_segment(&link).is_err());
+        assert!(t.snapshot_segments(0., 10.).unwrap().is_empty());
+        assert!(segment_number("note.mkv").is_none());
+    }
+
+    #[test]
+    fn asynchronous_stop_is_reaped_without_blocking_the_caller() {
+        let root = tempfile::tempdir().unwrap();
+        let mut t = track(root.path());
+        t.request_stop();
+        assert!(!t.closed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !t.reap() {
+            assert!(Instant::now() < deadline, "producer did not exit in time");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(t.closed);
+        assert!(!t.stopping);
     }
 }

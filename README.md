@@ -48,6 +48,12 @@ See [GPU support and driver setup](docs/GPU_SUPPORT.md) for profiles, limitation
 - Explicit access to the legacy Layer editor for older projects with Layer-only effects and captions.
 - Optional GSR Alt+Z integration with mirrored record/replay shortcuts. Normal save successes remain silent; errors stay visible.
 
+## Capture memory and replay ownership
+
+With replay off, Layer transfers closed recording segments to the private disk cache after a six-second safety margin. Allow space for both the recording and the export. With replay on, Layer keeps the configured replay window in RAM, including during an ordinary recording. The buffer size in bytes depends on the actual encoded bitrate.
+
+To use only Layer for automatic replay, disable automatic replay in the GSR overlay, enable `auto_replay` in Layer, and create an empty `independent-replay` file beside the default Layer settings in `$XDG_CONFIG_HOME/katman` (normally `~/.config/katman`). The overlay's replay switch then controls only its own recorder. Use Layer's replay buttons or shortcuts to save the independent tracks. Manually enabling both recorders still runs two encoders. Remove the marker to restore mirrored replay switching.
+
 ## Find a recording
 
 Type part of a name or a date in the archive search box. Combine words with a date such as `ranked 2026-12` to narrow the results. Clear the search with the × button. Click anywhere on a row to open it, or use the keyboard-accessible **Open** button. Choose **List with covers** for thumbnails or **Compact list** for more rows.

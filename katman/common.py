@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
@@ -23,9 +24,15 @@ def run(args, **kwargs):
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2))
-    tmp.replace(path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".layer-", delete=False) as output:
+        tmp = Path(output.name)
+        try:
+            json.dump(value, output, ensure_ascii=False, indent=2)
+            output.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 SETTINGS_FILE=Path(os.environ.get('LAYER_CONFIG',CONFIG/'settings.json')).expanduser()

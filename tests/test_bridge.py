@@ -1,11 +1,46 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from katman import bridge
 
 
 class BridgeActions(unittest.TestCase):
+    @patch("katman.__main__.ensure_daemon")
+    @patch("katman.bridge.request")
+    def test_independent_replay_does_not_follow_overlay_stop(self, request, ensure):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "CONFIG", Path(tmp)):
+            marker = Path(tmp) / "independent-replay"
+            marker.touch()
+            bridge.mirror("replay-on")
+            request.assert_not_called()
+            request.return_value = {"gsr_mode": "replay", "recording": False}
+            bridge.mirror("replay-off")
+            request.assert_called_once_with("status")
+            request.return_value["recording"] = True
+            bridge.mirror("replay-off")
+            request.assert_called_with("gsr-action", command="record-off")
+            marker.unlink()
+            bridge.mirror("replay-off")
+            request.assert_called_with("gsr-action", command="replay-off")
+
+    def test_atomic_settings_write_uses_private_unique_temp(self):
+        from katman.common import atomic_json
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            other = Path(tmp) / "other"
+            other.write_text("keep")
+            path.with_suffix(".json.tmp").symlink_to(other)
+            atomic_json(path, {"fps": 60})
+            self.assertEqual(other.read_text(), "keep")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(TypeError):
+                atomic_json(path, {"invalid": object()})
+            self.assertFalse(list(Path(tmp).glob(".layer-*")))
+            self.assertIn("60", path.read_text())
+
     @patch('katman.__main__.subprocess.Popen')
     @patch('katman.bridge.request')
     @patch('katman.__main__.ensure_daemon')
