@@ -8,6 +8,12 @@ from katman import studio_service, ui
 
 
 class LayerStudio(unittest.TestCase):
+    def test_cover_batch_preserves_positions_when_one_recording_fails(self):
+        with patch.object(studio_service, "recording_cover",
+                          side_effect=["a.png", FileNotFoundError(), None, "d.png"]):
+            self.assertEqual(studio_service.recording_covers(["a", "b", "c", "d"]),
+                             ["a.png", None, None, "d.png"])
+
     def test_archive_filters_invalid_projects_and_reports_independent_audio(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)

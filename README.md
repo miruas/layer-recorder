@@ -48,11 +48,15 @@ See [GPU support and driver setup](docs/GPU_SUPPORT.md) for profiles, limitation
 - Explicit access to the legacy Layer editor for older projects with Layer-only effects and captions.
 - Optional GSR Alt+Z integration with mirrored record/replay shortcuts. Normal save successes remain silent; errors stay visible.
 
+## Find a recording
+
+Type part of a name or a date in the archive search box. Combine words with a date such as `ranked 2026-12` to narrow the results. Clear the search with the × button. Click anywhere on a row to open it, or use the keyboard-accessible **Open** button. Choose **List with covers** for thumbnails or **Compact list** for more rows.
+
 ## Quick trim
 
 Open a single linked Layer recording and drag either bright edge of the filmstrip. Release to keep the highlighted part. Each drag is one undo step. The original recording stays intact, and separate audio tracks follow the cut with their timing preserved.
 
-Click the picture or press **Space** to play or pause. Click or drag inside the strip to scrub, then use the frame buttons for precision. Press **I** to remove everything before the playhead or **O** to remove everything from the playhead onward. Both shortcuts apply immediately. Use **Undo** to restore a cut and **Export** to save the result.
+Click the picture or press **Space** to play or pause. Hover over the strip to read the time without seeking. Click or drag to scrub, use **−5 s** and **+5 s** to skip, or step a frame at a time for precision. Press **I** to remove everything before the playhead or **O** to remove everything from the playhead onward. Both shortcuts apply immediately. Use **Undo** to restore a cut and **Export** to save the result.
 
 Choose **Advanced editor** for individual track edits, splits or effects. **Quick trim** returns to the simple view while the timeline is still compatible. Multi-picture projects, unlinked or locked tracks, and recordings with audio outside the picture open in the full editor.
 

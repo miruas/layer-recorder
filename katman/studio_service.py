@@ -102,6 +102,17 @@ def recording_cover(project):
     return str(cover)
 
 
+def recording_covers(projects):
+    """Keep rows aligned even if a recording disappears during scrolling."""
+    covers = []
+    for project in projects:
+        try:
+            covers.append(recording_cover(project))
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+            covers.append(None)
+    return covers
+
+
 def capture(action):
     from .__main__ import ensure_daemon
 
@@ -126,6 +137,8 @@ def main():
         output = recordings()
     elif operation == "cover" and len(args) == 1:
         output = recording_cover(args[0])
+    elif operation == "covers" and 1 <= len(args) <= 4:
+        output = recording_covers(args)
     elif operation == "prepare" and len(args) == 1:
         output = str(prepare(args[0]))
     elif operation == "library" and len(args) == 1:

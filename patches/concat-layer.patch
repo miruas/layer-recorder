@@ -1223,10 +1223,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..4fdac04
+index 0000000..a2ce3ec
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,454 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1316,6 +1316,13 @@ index 0000000..4fdac04
 +    };
 +    app.set_layer_mode(true);
 +    connect_covers(app);
++    let weak = app.as_weak();
++    app.on_layer_filter(move |query| {
++        if let Some(app) = weak.upgrade() {
++            app.set_layer_query(query);
++            filter_library(&app);
++        }
++    });
 +    app.on_layer_refresh(refresh);
 +    app.on_layer_open(|path| open(PathBuf::from(path.as_str())));
 +    app.on_layer_pick(|| {
@@ -1463,14 +1470,21 @@ index 0000000..4fdac04
 +                    generation = latest;
 +                    pending = rows.into_iter();
 +                }
-+                let Some((index, project)) = pending.next() else { break };
-+                let cover = call::<Option<PathBuf>>("cover", Some(project)).ok().flatten();
++                let batch: Vec<_> = pending.by_ref().take(4).collect();
++                if batch.is_empty() { break; }
++                let covers = call_paths::<Vec<Option<PathBuf>>>(
++                    "covers", batch.iter().map(|(_, path)| path.as_path()),
++                ).unwrap_or_else(|error| {
++                    log::warn!("Layer covers: {error}");
++                    vec![None; batch.len()]
++                });
 +                let _ = weak.upgrade_in_event_loop(move |app| {
 +                    if generation != LIBRARY_GENERATION.get() {
 +                        return;
 +                    }
 +                    let model = app.get_layer_recordings();
-+                    if let Some(mut row) = model.row_data(index) {
++                    for ((index, _), cover) in batch.into_iter().zip(covers) {
++                        let Some(mut row) = model.row_data(index) else { continue };
 +                        row.cover = cover
 +                            .and_then(|path| Image::load_from_path(&path).ok())
 +                            .unwrap_or_default();
@@ -1513,7 +1527,9 @@ index 0000000..4fdac04
 +}
 +
 +fn publish_library(app: App, library: Library) {
-+    LIBRARY_GENERATION.set(LIBRARY_GENERATION.get() + 1);
++    if app.get_layer_folder().as_str() != library.folder {
++        app.set_layer_query("".into());
++    }
 +    app.set_layer_folder(library.folder.into());
 +    let rows = library
 +        .rows
@@ -1526,7 +1542,24 @@ index 0000000..4fdac04
 +            ..Default::default()
 +        })
 +        .collect::<Vec<_>>();
-+    app.set_layer_recordings(ModelRc::new(VecModel::from(rows)));
++    app.set_layer_library(ModelRc::new(VecModel::from(rows)));
++    filter_library(&app);
++}
++
++fn filter_library(app: &App) {
++    // Filter the existing model so loaded images survive searching. Invalidate
++    // queued row indices before any previous cover can reach the new viewport.
++    LIBRARY_GENERATION.set(LIBRARY_GENERATION.get() + 1);
++    let all = app.get_layer_library();
++    let terms: Vec<_> = app.get_layer_query().split_whitespace().map(str::to_lowercase).collect();
++    if terms.is_empty() {
++        app.set_layer_recordings(all);
++    } else {
++        app.set_layer_recordings(ModelRc::new(slint::FilterModel::new(all, move |row| {
++            let name = row.name.to_lowercase();
++            terms.iter().all(|term| name.contains(term) || row.created.contains(term))
++        })));
++    }
 +}
 +
 +pub fn open_dropped_project(paths: &[PathBuf]) -> bool {
@@ -1625,15 +1658,20 @@ index 0000000..4fdac04
 +    operation: &str,
 +    argument: Option<PathBuf>,
 +) -> Result<T, Box<dyn std::error::Error>> {
++    call_paths(operation, argument.as_deref())
++}
++
++fn call_paths<'a, T: serde::de::DeserializeOwned>(
++    operation: &str,
++    paths: impl IntoIterator<Item = &'a Path>,
++) -> Result<T, Box<dyn std::error::Error>> {
 +    let root = std::env::var_os("LAYER_STUDIO_ROOT").ok_or("Layer root is missing")?;
 +    let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
 +    let mut command = Command::new(python);
 +    command
 +        .current_dir(root)
 +        .args(["-m", "katman.studio_service", operation]);
-+    if let Some(path) = argument {
-+        command.arg(path);
-+    }
++    command.args(paths);
 +    let output = command.output()?;
 +    if !output.status.success() {
 +        return Err(String::from_utf8_lossy(&output.stderr)
@@ -1874,7 +1912,7 @@ index 65209bd..9a77ad7 100644
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..5b6932f 100644
+index 0276ce8..9db9441 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -1902,7 +1940,7 @@ index 0276ce8..5b6932f 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +198,26 @@ export {
+@@ -193,7 +198,29 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -1915,6 +1953,9 @@ index 0276ce8..5b6932f 100644
 +    property <bool> quick: root.can-quick-trim && !root.advanced && !root.on-start;
 +    callback quick-trim(bool, float);
 +    in property <[LayerRecording]> layer-recordings;
++    in property <[LayerRecording]> layer-library;
++    in property <string> layer-query;
++    callback layer-filter(string);
 +    in property <string> layer-folder;
 +    in property <string> layer-status;
 +    in property <bool> layer-busy;
@@ -1930,7 +1971,7 @@ index 0276ce8..5b6932f 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +256,7 @@ export component App inherits Window {
+@@ -232,6 +259,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -1938,7 +1979,7 @@ index 0276ce8..5b6932f 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +406,7 @@ export component App inherits Window {
+@@ -381,6 +409,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -1946,7 +1987,7 @@ index 0276ce8..5b6932f 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +715,13 @@ export component App inherits Window {
+@@ -689,6 +718,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -1960,7 +2001,7 @@ index 0276ce8..5b6932f 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +749,11 @@ export component App inherits Window {
+@@ -716,6 +752,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -1972,7 +2013,7 @@ index 0276ce8..5b6932f 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +787,22 @@ export component App inherits Window {
+@@ -749,7 +790,24 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -1980,6 +2021,8 @@ index 0276ce8..5b6932f 100644
 +            if root.on-start && root.layer-mode: LayerArchive {
 +                vertical-stretch: 1;
 +                recordings: root.layer-recordings;
++                query: root.layer-query;
++                filter(text) => { root.layer-filter(text); }
 +                folder: root.layer-folder;
 +                busy: root.layer-busy;
 +                status: root.layer-status;
@@ -1996,7 +2039,7 @@ index 0276ce8..5b6932f 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +829,12 @@ export component App inherits Window {
+@@ -776,7 +834,12 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
@@ -2010,7 +2053,7 @@ index 0276ce8..5b6932f 100644
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +982,8 @@ export component App inherits Window {
+@@ -924,6 +987,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -2076,13 +2119,14 @@ index 3581419..97a1e10 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..04d9f17
+index 0000000..cd61c61
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,241 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
-+import { Button as KeyboardButton, ComboBox, ScrollView } from "std-widgets.slint";
++import { Button as KeyboardButton, ComboBox, ListView } from "std-widgets.slint";
++import { SearchField } from "start.slint";
 +import { Theme } from "theme/theme.slint";
 +import { Glyph, Icon } from "icons.slint";
 +import { Button } from "primitives/modal.slint";
@@ -2099,6 +2143,9 @@ index 0000000..04d9f17
 +export component LayerArchive inherits Rectangle {
 +    in property <[LayerRecording]> recordings;
 +    in property <string> folder;
++    in property <string> query;
++    callback filter(string);
++    changed query => { scroll.content-y = 0px; }
 +    in property <string> status;
 +    in property <bool> busy;
 +    in property <bool> show-covers;
@@ -2126,11 +2173,11 @@ index 0000000..04d9f17
 +    background: Theme.page;
 +
 +    VerticalLayout {
-+        padding-left: 32px;
-+        padding-right: 32px;
-+        padding-top: 26px;
++        padding-left: 24px;
++        padding-right: 24px;
++        padding-top: 18px;
 +        padding-bottom: 20px;
-+        spacing: 16px;
++        spacing: 12px;
 +
 +        HorizontalLayout {
 +            spacing: 16px;
@@ -2138,7 +2185,7 @@ index 0000000..04d9f17
 +                spacing: 4px;
 +                horizontal-stretch: 1;
 +                Text {
-+                    text: "Recordings";
++                    text: root.query == "" ? "Recordings  ·  \{root.recordings.length}" : "Recordings";
 +                    color: Theme.fg;
 +                    font-family: Theme.font;
 +                    font-size: Theme.fs-display;
@@ -2174,14 +2221,16 @@ index 0000000..04d9f17
 +            border-radius: Theme.r-lg;
 +            min-height: 54px;
 +            HorizontalLayout {
-+                alignment: start;
++                cross-axis-alignment: center;
 +                padding: 12px;
 +                spacing: 7px;
 +                Button { label: "Record / Stop"; enabled: !root.busy; clicked => { root.capture("record"); } }
 +                Button { label: "Toggle replay"; enabled: !root.busy; clicked => { root.capture("replay"); } }
++                Rectangle { width: 1px; height: 18px; background: Theme.line-strong; }
 +                Button { label: "Save short replay"; ghost: true; enabled: !root.busy; clicked => { root.capture("save-1"); } }
 +                Button { label: "Save long replay"; ghost: true; enabled: !root.busy; clicked => { root.capture("save-5"); } }
-+                Button { label: "Capture settings"; ghost: true; enabled: !root.busy; clicked => { root.capture("capture-settings"); } }
++                Rectangle { horizontal-stretch: 1; }
++                Button { label: "Capture settings"; glyph: Glyph.settings; ghost: true; enabled: !root.busy; clicked => { root.capture("capture-settings"); } }
 +            }
 +        }
 +
@@ -2194,13 +2243,17 @@ index 0000000..04d9f17
 +
 +        HorizontalLayout {
 +            spacing: 8px;
-+            Text {
-+                text: "\{root.recordings.length} recordings";
-+                font-size: Theme.fs-xl;
-+                font-weight: Theme.weight-title;
-+                color: Theme.fg;
-+                vertical-alignment: center;
++            cross-axis-alignment: center;
++            SearchField {
 +                horizontal-stretch: 1;
++                min-width: 110px;
++                text: root.query;
++                placeholder: "Search by name or date";
++                edited(value) => { root.filter(value); }
++            }
++            if root.query != "": Text {
++                text: root.recordings.length == 1 ? "1 result" : "\{root.recordings.length} results";
++                color: Theme.fg-muted;
 +            }
 +            ComboBox {
 +                model: ["Compact list", "List with covers"];
@@ -2220,27 +2273,33 @@ index 0000000..04d9f17
 +            VerticalLayout {
 +                alignment: center;
 +                spacing: 7px;
-+                Text { text: "No recordings here yet"; color: Theme.fg; font-size: Theme.fs-xl; horizontal-alignment: center; }
-+                Text { text: "Choose your recording folder or open a saved project."; color: Theme.fg-muted; horizontal-alignment: center; wrap: word-wrap; }
++                Text { text: root.query != "" ? "No matches" : "No recordings here yet"; color: Theme.fg; font-size: Theme.fs-xl; horizontal-alignment: center; }
++                Text { text: root.query != "" ? "Try another name or date." : "Choose your recording folder or open a saved project."; color: Theme.fg-muted; horizontal-alignment: center; wrap: word-wrap; }
 +            }
 +        }
 +
-+        scroll := ScrollView {
++        scroll := ListView {
 +            vertical-stretch: 1;
 +            content-width: self.visible-width;
-+            VerticalLayout {
-+                spacing: root.row-gap;
-+                for recording in root.recordings: Rectangle {
-+                    height: root.show-covers ? root.cover-row-height : 58px;
++            for recording in root.recordings: Rectangle {
++                height: (root.show-covers ? root.cover-row-height : 58px) + root.row-gap;
++                Rectangle {
++                    y: 0;
++                    height: parent.height - root.row-gap;
 +                    border-radius: Theme.r-sm;
-+                    background: Theme.panel;
++                    background: hit.has-hover ? Theme.field-hover : Theme.panel;
++                    hit := TouchArea {
++                        enabled: !root.busy;
++                        mouse-cursor: pointer;
++                        clicked => { root.open-recording(recording.path); }
++                    }
 +                    HorizontalLayout {
 +                        padding-left: 14px;
 +                        padding-right: 12px;
 +                        spacing: 14px;
 +                        if !root.show-covers: VerticalLayout {
 +                            alignment: center;
-+                            Icon { glyph: Glyph.circle-play; size: 19px; tint: Theme.fg-muted; }
++                            Icon { glyph: Glyph.circle-play; size: 19px; tint: hit.has-hover ? Theme.accent : Theme.fg-muted; }
 +                        }
 +                        if root.show-covers: VerticalLayout {
 +                            alignment: center;
@@ -2307,10 +2366,10 @@ index 0000000..04d9f17
 +}
 diff --git a/src/crates/concat/ui/quick-trim.slint b/src/crates/concat/ui/quick-trim.slint
 new file mode 100644
-index 0000000..403db6e
+index 0000000..fcdc6b4
 --- /dev/null
 +++ b/src/crates/concat/ui/quick-trim.slint
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,189 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +import { Editor } from "editor.slint";
 +import { Theme } from "theme/theme.slint";
@@ -2334,7 +2393,12 @@ index 0000000..403db6e
 +    property <float> span: Math.max(0.001, Editor.duration-seconds);
 +    property <float> frame: 1 / Math.max(1, Editor.frame-rate);
 +    property <float> cursor: Math.clamp(Editor.playhead, 0, root.span);
-+    property <bool> inside: root.cursor >= root.frame && root.cursor <= root.span - root.frame;
++    property <float> minimum: Math.max(root.frame, 1 / 60);
++    property <float> final-frame: Math.max(0, (Math.ceil(root.span / root.frame - 0.0001) - 1) * root.frame);
++    property <bool> inside: root.cursor + 0.00001 >= root.minimum && root.cursor <= root.span - root.minimum + 0.00001;
++    function jump(seconds: float) {
++        Editor.seek(Math.clamp(Math.round(seconds / root.frame) * root.frame, 0, root.final-frame));
++    }
 +    // One stationary hit area keeps both grips stable even when they meet.
 +    property <int> drag: 0;
 +    property <float> mark;
@@ -2343,11 +2407,18 @@ index 0000000..403db6e
 +    function move-to(pos: length) {
 +        let seconds = (pos - 22px) / Math.max(1px, rail.width) * root.span;
 +        let snapped = Math.round(seconds / root.frame) * root.frame;
-+        let minimum = Math.max(root.frame, 1 / 60);
-+        let at = Math.clamp(snapped, root.drag == 2 ? Math.min(minimum, root.span) : 0,
-+            root.drag == 1 ? Math.max(0, root.span - minimum) : root.span);
-+        root.mark = at;
-+        let target = Math.min(at, Math.max(0, root.span - root.frame));
++        root.mark = Math.clamp(snapped, root.drag == 2 ? Math.min(root.minimum, root.span) : 0,
++            root.drag == 1 ? Math.max(0, root.span - root.minimum) : root.span);
++    }
++    // Sample the most recent pointer position once per preview interval.
++    // Press and release still seek immediately, including on a fast flick.
++    Timer {
++        running: root.drag != 0;
++        interval: 32ms;
++        triggered => { root.preview(); }
++    }
++    function preview() {
++        let target = Math.min(root.mark, root.final-frame);
 +        if (Math.abs(target - Editor.playhead) > root.frame / 2 || Editor.playing) {
 +            Editor.seek(target);
 +        }
@@ -2370,9 +2441,11 @@ index 0000000..403db6e
 +            Text { text: "Position"; color: Theme.fg-muted; vertical-alignment: center; }
 +            Clock { seconds: root.cursor; }
 +            Rectangle { horizontal-stretch: 1; }
-+            Button { label: "Previous frame"; glyph: Glyph.step-back; square: true; ghost: true; clicked => { Editor.step-frames(-1); } }
++            Button { label: "−5 s"; ghost: true; clicked => { root.jump(root.cursor - 5); } }
++            Button { label: "Previous frame"; glyph: Glyph.step-back; square: true; ghost: true; clicked => { root.jump(root.cursor - root.frame); } }
 +            Button { label: Editor.playing ? "Pause" : "Play"; glyph: Editor.playing ? Glyph.pause : Glyph.play; large: true; square: true; primary: true; clicked => { Editor.play-toggled(); } }
-+            Button { label: "Next frame"; glyph: Glyph.step-forward; square: true; ghost: true; clicked => { Editor.step-frames(1); } }
++            Button { label: "Next frame"; glyph: Glyph.step-forward; square: true; ghost: true; clicked => { root.jump(root.cursor + root.frame); } }
++            Button { label: "+5 s"; ghost: true; clicked => { root.jump(root.cursor + 5); } }
 +            Rectangle { horizontal-stretch: 1; }
 +            Text { text: root.drag == 1 || root.drag == 2 ? "Keep" : "Duration"; color: Theme.fg-muted; vertical-alignment: center; }
 +            Clock { seconds: root.last - root.first; color: Theme.accent; }
@@ -2413,7 +2486,7 @@ index 0000000..403db6e
 +                    }
 +                }
 +                Rectangle {
-+                    x: parent.width * root.cursor / root.span - 2px;
++                    x: parent.width * (root.drag == 0 ? root.cursor : root.mark) / root.span - 2px;
 +                    y: -5px;
 +                    width: 4px;
 +                    height: parent.height + 10px;
@@ -2422,17 +2495,40 @@ index 0000000..403db6e
 +                    border-width: 1px;
 +                }
 +            }
-+            TouchArea {
++            if scrub.has-hover && root.drag == 0 && scrub.mouse-x >= rail.x && scrub.mouse-x <= rail.x + rail.width: Rectangle {
++                x: scrub.mouse-x;
++                width: 1px;
++                background: #fffc;
++                Rectangle {
++                    x: Math.clamp(-self.width / 2, 4px - scrub.mouse-x, area.width - scrub.mouse-x - self.width - 4px);
++                    y: 5px;
++                    width: code.preferred-width + 14px;
++                    height: 24px;
++                    border-radius: Theme.r-sm;
++                    background: #101014f2;
++                    code := Clock {
++                        seconds: Math.min(root.final-frame, (scrub.mouse-x - rail.x) / rail.width * root.span);
++                        horizontal-alignment: center;
++                        color: white;
++                    }
++                }
++            }
++            scrub := TouchArea {
 +                mouse-cursor: root.drag == 1 || root.drag == 2 || self.mouse-x < 25px
 +                    || self.mouse-x > self.width - 25px ? MouseCursor.ew-resize : MouseCursor.pointer;
 +                pointer-event(e) => {
 +                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
 +                        root.drag = self.mouse-x < 25px ? 1 : self.mouse-x > self.width - 25px ? 2 : 3;
 +                        root.move-to(self.mouse-x);
++                        root.preview();
 +                    } else if (e.kind == PointerEventKind.cancel) {
 +                        root.drag = 0;
 +                    } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
 +                        let side = root.drag;
++                        if (side != 0) {
++                            root.move-to(self.mouse-x);
++                            root.preview();
++                        }
 +                        root.drag = 0;
 +                        if ((side == 1 || side == 2) && Math.abs(self.mouse-x - self.pressed-x) >= 3px) {
 +                            root.trim(side == 1, root.mark);
@@ -2463,6 +2559,19 @@ index 0000000..403db6e
 +        }
 +    }
 +}
+diff --git a/src/crates/concat/ui/start.slint b/src/crates/concat/ui/start.slint
+index df005bf..d2a5b19 100644
+--- a/src/crates/concat/ui/start.slint
++++ b/src/crates/concat/ui/start.slint
+@@ -1192,7 +1192,7 @@ component ProjectRow inherits Pressable {
+ 
+ // The search over the projects: a pill with the glass at its start and a
+ // cross at its end once there is something to clear.
+-component SearchField inherits Rectangle {
++export component SearchField inherits Rectangle {
+     in property <string> text;
+     in property <string> placeholder;
+     /// Set into a panel rather than standing on the page: a well with the
 diff --git a/src/crates/concat/ui/title-bar.slint b/src/crates/concat/ui/title-bar.slint
 index 8fd3bcd..1a8df65 100644
 --- a/src/crates/concat/ui/title-bar.slint
