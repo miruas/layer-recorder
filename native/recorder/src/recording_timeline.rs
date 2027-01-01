@@ -7,6 +7,7 @@ pub struct RecordingTimeline {
     spans: Vec<(f64, Option<f64>)>,
 }
 impl RecordingTimeline {
+    pub fn checkpoint(&self) -> &[(f64, Option<f64>)] { &self.spans }
     pub fn begin(&mut self, at: f64) { self.spans = vec![(at, None)]; }
     pub fn clear(&mut self) { self.spans.clear(); }
     pub fn paused(&self) -> bool { self.spans.last().is_some_and(|(_, end)| end.is_some()) }

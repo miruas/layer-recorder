@@ -73,3 +73,64 @@ mod tests {
         assert!(check_private(&p).is_err());
     }
 }
+
+pub fn allocate_spool(configured: &str, default: &Path) -> Result<(tempfile::TempDir, fs::File)> {
+    use std::os::fd::AsRawFd;
+    let base = if configured.is_empty() {
+        default.to_owned()
+    } else if let Some(rest) = configured.strip_prefix("~/") {
+        std::path::PathBuf::from(std::env::var("HOME")?).join(rest)
+    } else {
+        std::path::PathBuf::from(configured)
+    };
+    anyhow::ensure!(base.is_absolute() && base.is_dir(), "Temporary recording drive unavailable. Check Folders.");
+    let base = base.canonicalize()?;
+    anyhow::ensure!(free_bytes(&base)? >= MIN_FREE, "Temporary recording drive has less than 512 MiB free.");
+    let dir = tempfile::Builder::new().prefix(".layer-recording-").tempdir_in(&base)?;
+    check_private(dir.path())?;
+    let lock = fs::File::open(dir.path())?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    fs::File::open(base)?.sync_all()?;
+    Ok((dir, lock))
+}
+
+pub fn available_memory() -> Option<u64> {
+    let info = fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    line.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+}
+
+pub fn pressure_floor(previous: f64, elapsed: f64, limit: f64, available: u64) -> f64 {
+    // Only shed the oldest replay history under real pressure, never an active recording.
+    if available >= 3 * MIN_FREE { return previous; }
+    let retained = (elapsed - previous).min(limit);
+    previous.max(elapsed - (retained - 15.).max(15.))
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
+
+    #[test]
+    fn replay_sheds_oldest_only_under_pressure() {
+        assert_eq!(pressure_floor(0., 360., 300., 4 * MIN_FREE), 0.);
+        assert_eq!(pressure_floor(0., 360., 300., MIN_FREE), 75.);
+        assert_eq!(pressure_floor(75., 362., 300., 4 * MIN_FREE), 75.);
+        assert_eq!(pressure_floor(75., 90., 300., MIN_FREE), 75.);
+        assert_eq!(pressure_floor(0., 9., 300., MIN_FREE), 0.);
+    }
+
+    #[test]
+    fn loop_over_twelve_hours_keeps_clock_monotonic() {
+        let mut floor = 0.;
+        for i in 1..=21600 {
+            let elapsed = 2. * i as f64;
+            let available = if i % 500 < 25 { MIN_FREE } else { 5 * MIN_FREE };
+            let next = pressure_floor(floor, elapsed, 300., available);
+            assert!(next >= floor && next <= (elapsed - 15.).max(0.));
+            floor = next;
+        }
+    }
+}

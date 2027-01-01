@@ -32,6 +32,14 @@ Replay by itself keeps recent segments in RAM. The estimate includes a six-secon
 
 The recorder checks the bytes written and syncs the file and directory before removing the RAM copy. Slow storage may temporarily increase RAM usage. Keep enough space for the recording cache and the final project. The active segment is still in memory until it closes.
 
+### Temporary storage and recovery
+
+In **Recordings → Folders…**, choose **Temporary** to set an existing writable directory on a mounted drive. **Use default** restores the Layer cache. The next ordinary recording takes the new path, including when replay is already running. Changing this setting never migrates active files. A missing folder prevents recording until the drive is available or you choose another location. Keep room for both the temporary segments and the completed project when using the same disk.
+
+Layer requests a desktop warning below 4 GiB of temporary space. The emergency threshold is 512 MiB. If available memory or shared memory falls below 1.5 GiB during replay alone, Layer progressively discards older history. Check `layer status` for the current buffer duration.
+
+After an interruption, open the archive and click **Recover recording**. Layer looks for unlocked sessions in the configured temporary folder and default cache. Select the original temporary folder again if you have changed drives. Recovery copies completed disk segments into a new project and keeps the originals in the hidden session directory. Verify the result before manually removing the corresponding directory marked with `recovered.json`. RAM-only footage, including the unfinished tail, cannot be recovered this way.
+
 ## Recording folders, exports and covers
 
 Choose **Folders…** in the recording archive. The two **Choose…** buttons set the recording library and the default export directory separately. The layout menus apply to future files. Changing the library switches which projects are shown without moving existing files.

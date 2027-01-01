@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.4
+
+- Choose temporary storage independently for each new recording and check free space in the archive.
+- Recover interrupted sessions from completed disk segments, with separate tracks and pause intervals.
+- Reduce old replay history under memory pressure and warn when temporary space is low.
+
 ## 0.8.3
 
 - Select recordings with checkboxes, Ctrl-click, Shift-click or Select all. Drag the selection to a virtual folder or use Move to.

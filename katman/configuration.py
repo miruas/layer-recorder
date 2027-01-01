@@ -9,7 +9,7 @@ from pathlib import Path
 
 LAYOUTS = ('flat', 'application', 'date', 'application-date')
 DEFAULTS = {
-    'exports': '~/Videos/Layer Exports', 'recording_layout': 'application',
+    'recording_cache': '', 'exports': '~/Videos/Layer Exports', 'recording_layout': 'application',
     'export_layout': 'flat', 'group_by_app': True, 'cover_frame': 'first',
     'library': '~/Videos/Layer', 'fps': 60, 'bitrate': 18000, 'buffer': 300,
     'auto_replay': False, 'replay_short':60, 'replay_long':300,
@@ -180,6 +180,9 @@ def validate_config(values):
             raise ValueError(f'Invalid {key}.')
     if result['cover_frame'] not in ('first', 'last'):
         raise ValueError('Choose the first or last frame.')
+    cache = result["recording_cache"]
+    if not isinstance(cache, str) or (cache and not cache.startswith(("/", "~/"))) or any(ord(c) < 32 for c in cache):
+        raise ValueError("Choose an absolute temporary storage folder or leave it empty.")
     exports = result['exports']
     if not isinstance(exports, str) or not exports.strip() or not exports.startswith(('/', '~/')) or any(ord(c) < 32 for c in exports):
         raise ValueError('Use an absolute export folder or ~/Videos.')

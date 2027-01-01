@@ -315,7 +315,12 @@ impl Track {
         for row in self.rows.range(self.write_cursor..).take(4) {
             jobs.push(SpoolJob {
                 source: row.path.clone(),
-                target: archive.join(&self.id).join(row.path.file_name().unwrap()),
+                // Encode monotonic timing in the atomic rename, without a second
+                // journal write or an extra fsync for each closed segment.
+                target: archive.join(&self.id).join(format!("{}-{}-{}",
+                    ((self.offset + row.start) * 1e6).round() as u64,
+                    ((self.offset + row.end) * 1e6).round() as u64,
+                    row.path.file_name().unwrap().to_string_lossy())),
                 bytes: row.bytes,
             });
         }
@@ -351,6 +356,10 @@ impl Track {
             self.meta["name"].as_str().unwrap_or("Source"),
             log_tail(&self.path.join("capture.log"))
         )
+    }
+    pub fn snapshot_bytes(&self, start: f64, end: f64) -> u64 {
+        self.rows.iter().filter(|row| self.offset + row.end > start && self.offset + row.start < end)
+            .fold(0u64, |sum, row| sum.saturating_add(row.bytes))
     }
     pub fn cache_bytes(&self) -> u64 {
         // Closed files are immutable. Stat only the file being written.
@@ -484,6 +493,29 @@ mod storage_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn twelve_hours_of_segments_keep_replay_selection_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut t = track(root.path());
+        t.offset = 0.;
+        // Two-second tick entries, already acknowledged on disk. No media writes.
+        for i in 0..21600 {
+            t.rows.push_back(Segment {
+                path: root.path().join(format!("{i:08}.mkv")),
+                start: (i * 2) as f64, end: (i * 2 + 2) as f64, bytes: 4096,
+            });
+            t.write_cursor += 1;
+            let mut jobs = vec![];
+            t.spool_jobs(0., root.path(), &mut jobs);
+            assert!(jobs.is_empty());
+        }
+        let selected = t.snapshot_segments(42900., 43200.).unwrap();
+        assert_eq!(selected.len(), 150);
+        assert_eq!(t.snapshot_bytes(0., 43200.), 21600 * 4096);
+        assert_eq!(t.cache_bytes(), 0);
+        t.stop().unwrap();
+    }
+
     #[test]
     fn spool_moves_only_closed_segments_and_pruning_removes_expired_media() {
         let root = tempfile::tempdir().unwrap();

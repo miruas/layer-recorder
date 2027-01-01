@@ -38,6 +38,11 @@ pub struct Recorder {
     pub buffer_limit: f64,
     root: Option<PathBuf>,
     archive: Option<PathBuf>,
+    archive_lock: Option<fs::File>,
+    retired: Vec<(PathBuf, f64)>,
+    last_pressure_check: f64,
+    replay_floor: f64,
+    low_disk: bool,
     cache: PathBuf,
     platform: Platform,
     monitor: Option<Monitor>,
@@ -79,6 +84,11 @@ impl Recorder {
             buffer_limit: 300.,
             root: None,
             archive: None,
+            archive_lock: None,
+            retired: Vec::new(),
+            last_pressure_check: 0.,
+            replay_floor: 0.,
+            low_disk: false,
             cache,
             platform,
             monitor: None,
@@ -125,7 +135,7 @@ impl Recorder {
                 meta
             })
             .collect();
-        json!({"engine":"rust-gsr","protocol_version":1,"gsr_mode":self.gsr_mode,"running":self.running,"replay":self.replay,"recording":self.record_start.is_some(),"buffer_storage":"ram","buffer_directory":self.root,"buffer_seconds":elapsed.min(self.buffer_limit).max(0.),"paused":self.record_start.is_some() && self.recording_timeline.paused(),"record_seconds":self.record_start.map(|start|self.recording_timeline.duration(start,elapsed)).unwrap_or(0.),"sources":sources,"audio_mode":self.audio_mode,"warnings":self.warnings,"display_inventory_error":self.video_inventory_error,"errors":self.errors.iter().rev().take(10).rev().collect::<Vec<_>>(),"last_project":self.last_project,"cache_bytes":if self.running {self.tracks.iter().map(Track::cache_bytes).sum::<u64>()} else {0},"shortcut_error":self.identity["shortcut_error"],"integrations":self.identity["integrations"]})
+        json!({"engine":"rust-gsr","protocol_version":1,"gsr_mode":self.gsr_mode,"running":self.running,"replay":self.replay,"recording":self.record_start.is_some(),"buffer_storage":"ram","buffer_directory":self.root,"recording_spool":self.archive,"low_disk":self.low_disk,"buffer_seconds":(elapsed-self.replay_floor).min(self.buffer_limit).max(0.),"paused":self.record_start.is_some() && self.recording_timeline.paused(),"record_seconds":self.record_start.map(|start|self.recording_timeline.duration(start,elapsed)).unwrap_or(0.),"sources":sources,"audio_mode":self.audio_mode,"warnings":self.warnings,"display_inventory_error":self.video_inventory_error,"errors":self.errors.iter().rev().take(10).rev().collect::<Vec<_>>(),"last_project":self.last_project,"cache_bytes":if self.running {self.tracks.iter().map(Track::cache_bytes).sum::<u64>()} else {0},"shortcut_error":self.identity["shortcut_error"],"integrations":self.identity["integrations"]})
     }
     pub(crate) fn error(&mut self, error: String) {
         if self.errors.last() != Some(&error) {
@@ -148,6 +158,7 @@ impl Recorder {
         if self.running {
             return Ok(());
         }
+        anyhow::ensure!(self.record_start.is_none(), "Save the pending recording before starting another capture.");
         let plan = self.platform.call(if mode == "record" { "plan-record" } else { "plan" })?;
         self.config = plan["config"].clone();
         self.capabilities = plan["capabilities"].clone();
@@ -166,12 +177,9 @@ impl Recorder {
         self.audio_candidates.clear();
         self.audio_orphans.clear();
         self.last_video_poll = now();
-        // Allocate a fresh, private spool instead of reusing a guessed path.
-        let spool = tempfile::Builder::new().prefix("recording-").tempdir_in(&self.cache)?;
-        buffer_storage::check_private(spool.path())?;
-        fs::File::open(&self.cache)?.sync_all()?;
         self.root = Some(buffer_storage::create()?);
-        self.archive = Some(spool.keep());
+        self.replay_floor = 0.;
+        self.low_disk = false;
         self.origin = now();
         let result = (|| -> Result<()> {
             for p in plan["tracks"].as_array().context("Capture plan tracks")? {
@@ -493,15 +501,45 @@ impl Recorder {
             return;
         }
         let result = (|| -> Result<()> {
+            let count = self.tracks.len();
             for t in &mut self.tracks { t.reap(); }
             // A failing device must not prevent other tracks from being pruned.
             if let Err(e) = self.discover_audio() { self.error(format!("Audio discovery: {e:#}")); }
             if let Err(e) = self.discover_video() { self.error(format!("Display discovery: {e:#}")); }
+            if self.record_start.is_some() && count != self.tracks.len() { self.write_session()?; }
             let root = self.root.as_ref().context("RAM root")?;
-            if buffer_storage::free_bytes(root)? < MIN_FREE
-                || self.record_start.is_some()
-                    && buffer_storage::free_bytes(&self.cache)? < MIN_FREE
-            {
+            let ram = buffer_storage::free_bytes(root)?;
+            let disk = match &self.archive {
+                Some(dir) => buffer_storage::free_bytes(dir).unwrap_or(0),
+                None => u64::MAX,
+            };
+            if disk < 8 * MIN_FREE && !self.low_disk {
+                self.low_disk = true;
+                self.warnings.push("Temporary recording storage below 4 GiB. Save soon.".into());
+                let _ = thread::Builder::new().name("storage-warning".into()).spawn(|| {
+                    let _ = std::process::Command::new("notify-send")
+                        .args(["-u", "critical", "Layer", "Less than 4 GiB left for recording. Save soon."]).status();
+                });
+            }
+            if now() - self.last_pressure_check >= 2. {
+                self.last_pressure_check = now();
+                let elapsed = now() - self.origin;
+                if self.replay && self.record_start.is_none() {
+                    let available = buffer_storage::available_memory().unwrap_or(u64::MAX).min(ram);
+                    self.replay_floor = buffer_storage::pressure_floor(
+                        self.replay_floor, elapsed, self.buffer_limit, available);
+                }
+                self.retired.retain_mut(|(dir, until)| {
+                    if elapsed < *until { return true; }
+                    *until = elapsed + 60.;
+                    // Only remove empty directories. A failed expiry must never delete media.
+                    if let Ok(entries) = fs::read_dir(&*dir) {
+                        for e in entries.flatten() { let _ = fs::remove_dir(e.path()); }
+                    }
+                    fs::remove_dir(&*dir).is_err() && dir.exists()
+                });
+            }
+            if ram < MIN_FREE || disk < MIN_FREE {
                 self.error("Capture stopped safely because less than 512 MB remains in replay or recording storage.".into());
                 self.replay = false;
                 if self.record_start.is_some() {
@@ -513,9 +551,9 @@ impl Recorder {
             }
             self.collect_disk_batch(false);
             let elapsed = now() - self.origin;
-            let replay_cutoff = if self.replay { elapsed - self.buffer_limit - 6. } else { f64::INFINITY };
+            let replay_cutoff = if self.replay { (elapsed - self.buffer_limit - 6.).max(self.replay_floor - 6.) } else { f64::INFINITY };
             let cutoff = replay_cutoff.min(self.record_start.map_or(f64::INFINITY, |s| s - 3.));
-            let archive = self.archive.as_ref().context("Recording spool")?.clone();
+            let archive = self.archive.clone();
             let mut errors = vec![];
             let mut jobs = vec![];
             for t in &mut self.tracks {
@@ -524,7 +562,7 @@ impl Recorder {
                 } else if let Some(start) = self.record_start.filter(|_| self.disk_batch.is_none()) {
                     // The muxer publishes a CSV row only after closing the file.
                     // Concurrent replay can read that same segment from disk.
-                    t.spool_jobs(start, &archive, &mut jobs);
+                    t.spool_jobs(start, archive.as_deref().context("Recording spool")?, &mut jobs);
                 }
                 if !t.closed && !t.stopping && !t.alive() && !t.reported {
                     t.reported = true;
@@ -546,7 +584,7 @@ impl Recorder {
             self.tracks.retain(|t| {
                 if !t.closed || !t.rows.is_empty() { return true; }
                 let _ = fs::remove_dir_all(&t.path);
-                let _ = fs::remove_dir_all(archive.join(&t.id));
+                if let Some(dir) = &archive { let _ = fs::remove_dir(dir.join(&t.id)); }
                 false
             });
             Ok(())
@@ -566,16 +604,16 @@ impl Recorder {
                 v
             })
             .collect();
-        atomic_json(
-            &self
-                .root
-                .as_ref()
-                .context("Session root")?
-                .join("session.json"),
-            &json!({"created":chrono::Local::now().to_rfc3339(),"sources":sources,
-                "recording_spool":self.archive,"recording_start":self.record_start,"recording_paused":self.recording_timeline.paused(),
-                "recording_spans":self.record_start.map(|s|self.recording_timeline.spans(s,now()-self.origin))}),
-        )
+        let session = json!({"created":chrono::Local::now().to_rfc3339(),"sources":sources,
+            "recording_spool":self.archive,"recording_start":self.record_start,
+            "application":self.identity["application"],"recording_paused":self.recording_timeline.paused(),
+            "recording_spans":self.recording_timeline.checkpoint()});
+        atomic_json(&self.root.as_ref().context("Session root")?.join("session.json"), &session)?;
+        if let Some(dir) = &self.archive {
+            atomic_json(&dir.join("pending.json"), &session)?;
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     }
     pub fn gsr_action(&mut self, action: &str, seconds: Option<u64>) -> Result<Value> {
         // GSR owns the parent mode. Its nested ordinary recording is distinct
@@ -649,11 +687,25 @@ impl Recorder {
     }
     pub fn toggle_record(&mut self) -> Result<Value> {
         if self.record_start.is_none() {
+            let cfg = self.platform.call("settings")?;
+            let (spool, lock) = buffer_storage::allocate_spool(
+                cfg["recording_cache"].as_str().unwrap_or(""), &self.cache)?;
             self.start("record")?;
+            self.low_disk = false;
+            self.warnings.retain(|s| !s.starts_with("Temporary recording storage"));
+            self.archive = Some(spool.keep());
+            self.archive_lock = Some(lock);
             let start = now() - self.origin;
             self.record_start = Some(start);
             self.recording_timeline.begin(start);
-            self.write_session()?;
+            if let Err(e) = self.write_session() {
+                self.record_start = None;
+                self.recording_timeline.clear();
+                self.archive_lock = None;
+                if let Some(path) = self.archive.take() { let _ = fs::remove_dir_all(path); }
+                if !self.replay { self.stop(true)?; }
+                return Err(e);
+            }
             return Ok(self.status());
         }
         let end = now() - self.origin;
@@ -667,6 +719,15 @@ impl Recorder {
         // On save failure, retain the recording marker and recoverable media.
         self.collect_disk_batch(true);
         let project = self.snapshot(start, end, "recording")?;
+        if let Some(dir) = &self.archive {
+            let _ = fs::remove_file(dir.join("pending.json"));
+            if let Some(lock) = self.archive_lock.take() { let _ = lock.sync_all(); }
+        }
+        if let Some(dir) = self.archive.take() {
+            self.retired.push((dir, end + self.buffer_limit + 12.));
+        }
+        self.low_disk = false;
+        self.warnings.retain(|s| !s.starts_with("Temporary recording storage"));
         self.record_start = None;
         self.gsr_recording = false;
         self.recording_timeline.clear();
@@ -712,7 +773,7 @@ impl Recorder {
         }
         let end = now() - self.origin;
         Ok(json!(self.snapshot(
-            (end - seconds as f64).max(0.),
+            (end - seconds as f64).max(self.replay_floor),
             end,
             "replay"
         )?))
@@ -722,9 +783,21 @@ impl Recorder {
         if let Some(path) = &self.root {
             let _ = fs::remove_dir_all(path);
         }
-        if let Some(path) = &self.archive {
-            let _ = fs::remove_dir_all(path);
+        self.archive_lock = None;
+        // Only remove known files from previous successful sessions on external disks.
+        for (path, _) in self.retired.drain(..) {
+            for track in &self.tracks {
+                for row in &track.rows {
+                    if row.path.starts_with(&path) { let _ = fs::remove_file(&row.path); }
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&path) {
+                for entry in entries.flatten() { let _ = fs::remove_dir(entry.path()); }
+            }
+            let _ = fs::remove_dir(path);
         }
+        // A pending session is never recursively removed from user-selected storage.
+        self.archive = None;
     }
     pub fn stop(&mut self, clean: bool) -> Result<()> {
         for t in &mut self.tracks {
@@ -794,6 +867,14 @@ impl Recorder {
         } else {
             application
         };
+        // A successful remux temporarily needs room for the complete output,
+        // even when staging hard links and media live on the same device.
+        if kind == "recording" {
+            let bytes = self.tracks.iter().fold(0u64, |sum, t| sum.saturating_add(t.snapshot_bytes(start, end)));
+            let device = library.ancestors().find(|dir| dir.is_dir()).context("Missing recording destination")?;
+            anyhow::ensure!(buffer_storage::free_bytes(device)? >= bytes.saturating_add(MIN_FREE),
+                "Not enough free space in the recording library. Original segments retained. Free space and retry saving.");
+        }
         let created = chrono::Local::now();
         let base = recording_directory(&library, &application,
             &created.format("%Y-%m-%d").to_string(), cfg["recording_layout"].as_str().unwrap_or("application"))?;
@@ -1003,7 +1084,8 @@ fn save_track(
         .chain(["-map", "0", "-c", "copy"].map(str::to_string))
         .chain([dest.to_string_lossy().into_owned()])
         .collect::<Vec<_>>(),
-        90,
+        // Allow slow disks enough time to remux long recordings.
+        90 + ((end - start).max(0.) / 10.).ceil() as u64,
     )?;
     let info = util::probe(&dest)?;
     if info["streams"].as_array().is_none_or(|v| v.is_empty()) {

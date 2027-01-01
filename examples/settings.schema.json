@@ -8,6 +8,7 @@
       "type": "string",
       "default": "~/Videos/Layer"
     },
+    "recording_cache": {"type": "string", "default": "", "pattern": "^(?:$|/|~/)"},
     "exports": {"type": "string", "default": "~/Videos/Layer Exports", "pattern": "^(/|~/)"},
     "recording_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "application"},
     "export_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "flat"},

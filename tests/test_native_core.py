@@ -204,11 +204,11 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
         ram = Path(state['buffer_directory'])
         time.sleep(2.5)
         spool = self.root/'cache'/'katman'
-        self.assertFalse(list(spool.glob('recording-*/*/*.mkv')))
+        self.assertFalse(list(spool.glob('.layer-recording-*/*/*.mkv')))
         self.call('toggle-record')
         deadline = time.monotonic() + 9
         while time.monotonic() < deadline:
-            copied = list(spool.glob('recording-*/*/00000001.mkv'))
+            copied = list(spool.glob('.layer-recording-*/*/*-00000001.mkv'))
             if copied and not list(ram.glob('*/00000001.mkv')):
                 break
             time.sleep(.1)
@@ -224,3 +224,50 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
     def test_shutdown_saves_an_active_ordinary_recording(self):
         self.call('toggle-record');time.sleep(1.1);self.assertEqual(self.call('shutdown'),'stopped');self.process.wait(timeout=20)
         paths=list(self.library.rglob('project.katman'));self.assertEqual(len(paths),1);self.project(paths[0]);self.assertEqual(self.process.returncode,0)
+
+    def test_custom_disk_and_interrupted_session_recovery(self):
+        from katman import recovery
+        config = self.root / 'settings.json'
+        spool = self.root / 'Storage with spaces'
+        spool.mkdir()
+        state = self.call('toggle-replay')
+        ram = Path(state['buffer_directory'])
+        self.assertTrue(ram.is_relative_to('/dev/shm') and ram.name.startswith('buffer-'))
+        cfg = json.loads(config.read_text())
+        cfg['recording_cache'] = str(spool)
+        config.write_text(json.dumps(cfg))
+        state = self.call('toggle-record')
+        self.assertEqual(Path(state['recording_spool']).parent, spool)
+        time.sleep(.7)
+        self.call('set-paused', enabled=True)
+        time.sleep(.35)
+        self.call('set-paused', enabled=False)
+        deadline = time.monotonic() + 10
+        while len(list(spool.glob('.layer-recording-*/*/*.mkv'))) < 2:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.1)
+        cache = self.root / 'cache/katman'
+        self.assertIsNone(recovery.pending(cfg, cache))
+        self.process.kill()
+        self.process.wait(timeout=10)
+        self.addCleanup(shutil.rmtree, ram, True)
+        restored = recovery.restore(cfg, cache)
+        data = json.loads(restored.read_text())
+        self.assertEqual(len(data['sections']), 2)
+        self.assertGreater(data['duration'], 3.)
+        self.assertLess(data['recorded_duration'], data['duration'] - .25)
+        media = restored.parent / data['sources'][0]['file']
+        self.assertTrue(media.is_file())
+        self.assertIsNone(recovery.pending(cfg, cache))
+        self.assertGreaterEqual(len(list(spool.glob('.layer-recording-*/*/*.mkv'))), 2)
+
+    def test_unavailable_storage_does_not_interrupt_replay(self):
+        config = self.root / 'settings.json'
+        cfg = json.loads(config.read_text())
+        cfg['recording_cache'] = str(self.root / 'missing-disk')
+        config.write_text(json.dumps(cfg))
+        self.call('toggle-replay')
+        with self.assertRaisesRegex(RuntimeError, 'drive unavailable'):
+            self.call('toggle-record')
+        self.assertTrue(self.call('status')['replay'])
+        self.assertFalse(Path(cfg['recording_cache']).exists())

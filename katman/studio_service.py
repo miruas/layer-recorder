@@ -12,7 +12,7 @@ from pathlib import Path
 from .common import CACHE, SETTINGS_FILE, atomic_json, load_project, request, settings
 from .concat_bridge import prepare
 from .configuration import DEFAULTS, LAYOUTS, load_settings
-from . import folders
+from . import folders, recovery
 
 
 def recordings():
@@ -55,7 +55,10 @@ def recordings():
     groups = ["All recordings"] + ["Folder / " + name for name in names]
     if cfg["group_by_app"]:
         groups += sorted({"App / " + row["application"] for row in result}, key=str.casefold)
-    return {"folder": str(library), "rows": result, "groups": groups,
+    pending = recovery.pending(cfg, CACHE)
+    return {"storage": recovery.describe(recovery.location(cfg, CACHE)),
+            "recovery": "Interrupted recording found. Restore completed segments to the library." if pending else "",
+            "folder": str(library), "rows": result, "groups": groups,
             "collections": [folders.UNFILED, *names],
             "exports": str(Path(cfg["exports"]).expanduser()),
             "layouts": [LAYOUTS.index(cfg["recording_layout"]), LAYOUTS.index(cfg["export_layout"]),
@@ -160,6 +163,21 @@ def main():
         output = folders.default_output(args[1], load_settings(SETTINGS_FILE), audio=args[0] == "audio")
     elif operation == "prepare-open" and len(args) == 1:
         output = {**folders.destination(args[0], load_settings(SETTINGS_FILE)), "path": str(prepare(args[0]))}
+    elif operation == "recover" and not args:
+        recovery.restore(load_settings(SETTINGS_FILE), CACHE)
+        output = recordings()
+    elif operation == "reset-spool" and not args:
+        folders.update_setting(SETTINGS_FILE, "recording_cache", "")
+        output = recordings()
+    elif operation == "spool" and len(args) == 1:
+        path = Path(args[0]).resolve(strict=True)
+        if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+            raise ValueError("Choose a writable temporary recording folder.")
+        with tempfile.TemporaryDirectory(dir=path, prefix=".layer-check-") as probe:
+            with recovery.exclusive(Path(probe)):
+                pass
+        folders.update_setting(SETTINGS_FILE, "recording_cache", str(path))
+        output = recordings()
     elif operation == "exports" and len(args) == 1:
         path = Path(args[0]).resolve(strict=True)
         if not path.is_dir():

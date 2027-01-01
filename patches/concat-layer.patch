@@ -1223,10 +1223,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..ad5ab59
+index 0000000..901349e
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,555 @@
+@@ -0,0 +1,572 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1344,6 +1344,19 @@ index 0000000..ad5ab59
 +            || crate::platform::pick_folder("Recording library", ""),
 +            |_, _, _, path| dispatch("library", Some(path), publish_library),
 +        );
++    });
++    app.on_layer_pick_spool(|| {
++        crate::host::after_dialog(
++            || crate::platform::pick_folder("Temporary recording storage", ""),
++            |_, _, _, path| dispatch("spool", Some(path), publish_library),
++        );
++    });
++    app.on_layer_storage_action(|action| {
++        match action.as_str() {
++            "reset" => dispatch("reset-spool", None, publish_library),
++            "recover" => dispatch("recover", None, publish_library),
++            _ => (),
++        }
 +    });
 +    app.on_layer_pick_exports(|| {
 +        crate::host::after_dialog(
@@ -1558,6 +1571,8 @@ index 0000000..ad5ab59
 +struct Library {
 +    folder: String,
 +    exports: String,
++    storage: String,
++    recovery: String,
 +    layouts: Vec<i32>,
 +    groups: Vec<String>,
 +    collections: Vec<String>,
@@ -1594,6 +1609,8 @@ index 0000000..ad5ab59
 +        app.set_layer_query("".into());
 +    }
 +    app.set_layer_folder(library.folder.into());
++    app.set_layer_storage(library.storage.into());
++    app.set_layer_recovery(library.recovery.into());
 +    app.set_layer_exports(library.exports.into());
 +    app.set_layer_layouts(ModelRc::new(VecModel::from(library.layouts)));
 +    if !library.groups.iter().any(|name| name == app.get_layer_selection().as_str()) {
@@ -2027,7 +2044,7 @@ index 65209bd..9a77ad7 100644
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..620d509 100644
+index 0276ce8..6120ee1 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -2055,7 +2072,7 @@ index 0276ce8..620d509 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +198,41 @@ export {
+@@ -193,7 +198,45 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -2073,6 +2090,10 @@ index 0276ce8..620d509 100644
 +    callback layer-filter(string);
 +    in property <string> layer-folder;
 +    in property <string> layer-exports;
++    in property <string> layer-storage;
++    in property <string> layer-recovery;
++    callback layer-pick-spool();
++    callback layer-storage-action(string);
 +    in property <[int]> layer-layouts;
 +    in property <[string]> layer-groups;
 +    in property <[string]> layer-collections;
@@ -2098,7 +2119,7 @@ index 0276ce8..620d509 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +271,7 @@ export component App inherits Window {
+@@ -232,6 +275,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -2106,7 +2127,7 @@ index 0276ce8..620d509 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +421,7 @@ export component App inherits Window {
+@@ -381,6 +425,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -2114,7 +2135,7 @@ index 0276ce8..620d509 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +730,13 @@ export component App inherits Window {
+@@ -689,6 +734,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -2128,7 +2149,7 @@ index 0276ce8..620d509 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +764,11 @@ export component App inherits Window {
+@@ -716,6 +768,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -2140,7 +2161,7 @@ index 0276ce8..620d509 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +802,34 @@ export component App inherits Window {
+@@ -749,7 +806,38 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -2152,6 +2173,10 @@ index 0276ce8..620d509 100644
 +                filter(text) => { root.layer-filter(text); }
 +                folder: root.layer-folder;
 +                exports: root.layer-exports;
++                storage: root.layer-storage;
++                recovery: root.layer-recovery;
++                pick-spool => { root.layer-pick-spool(); }
++                storage-action(action) => { root.layer-storage-action(action); }
 +                layouts: root.layer-layouts;
 +                groups: root.layer-groups;
 +                collections: root.layer-collections;
@@ -2176,7 +2201,7 @@ index 0276ce8..620d509 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +856,12 @@ export component App inherits Window {
+@@ -776,7 +864,12 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
@@ -2190,7 +2215,7 @@ index 0276ce8..620d509 100644
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +1009,8 @@ export component App inherits Window {
+@@ -924,6 +1017,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -2256,10 +2281,10 @@ index 3581419..97a1e10 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..0109d57
+index 0000000..42f83d9
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,511 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +import { Button as KeyboardButton, CheckBox, ComboBox, ListView, LineEdit } from "std-widgets.slint";
@@ -2284,6 +2309,10 @@ index 0000000..0109d57
 +    in property <[LayerRecording]> recordings;
 +    in property <string> folder;
 +    in property <string> exports;
++    in property <string> storage;
++    in property <string> recovery;
++    callback pick-spool();
++    callback storage-action(string);
 +    in property <[int]> layouts;
 +    in property <[string]> groups;
 +    in property <[string]> collections;
@@ -2417,6 +2446,12 @@ index 0000000..0109d57
 +            }
 +        }
 +
++        if root.recovery != "": HorizontalLayout {
++            spacing: 10px;
++            cross-axis-alignment: center;
++            Text { text: root.recovery; color: Theme.fg; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
++            KeyboardButton { text: "Recover recording"; enabled: !root.busy; clicked => { root.storage-action("recover"); } }
++        }
 +        if root.busy || root.status != "": Text {
 +            text: root.busy ? "Working…" : root.status;
 +            wrap: word-wrap;
@@ -2475,6 +2510,15 @@ index 0000000..0109d57
 +                        selected(value) => { root.organize(i == 0 ? "recording_layout" : "export_layout", value, ""); }
 +                    }
 +                }
++                HorizontalLayout {
++                    spacing: 10px;
++                    cross-axis-alignment: center;
++                    Text { text: "Temporary"; color: Theme.fg; width: 104px; font-weight: Theme.weight-title; }
++                    Text { text: root.storage; color: Theme.fg-muted; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
++                    KeyboardButton { text: "Choose…"; enabled: !root.busy; clicked => { root.pick-spool(); } }
++                    KeyboardButton { text: "Use default"; width: 154px; enabled: !root.busy; clicked => { root.storage-action("reset"); } }
++                }
++                Text { text: "Temporary storage applies to the next recording. Replay stays in RAM."; color: Theme.fg-muted; }
 +                Rectangle { height: 1px; background: Theme.line; }
 +                HorizontalLayout {
 +                    cross-axis-alignment: center;

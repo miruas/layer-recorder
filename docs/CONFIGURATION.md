@@ -7,6 +7,7 @@ The default file is `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. `LAYER
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `library` | `~/Videos/Layer` | Durable saved-project directory; `~` expands to the local home directory. |
+| `recording_cache` | empty | Existing temporary folder for ordinary recordings. Empty uses the Layer cache under XDG_CACHE_HOME. Changes apply on the next recording. |
 | `exports` | `~/Videos/Layer Exports` | Default directory for rendered files. Use an absolute path or `~/`. |
 | `recording_layout` | `application` | Parent folders for new sessions. Choose `flat`, `application`, `date` or `application-date`. |
 | `export_layout` | `flat` | Same choices, applied independently to exports using the recording date. |
