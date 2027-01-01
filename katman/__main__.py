@@ -42,6 +42,14 @@ def ensure_daemon():
 
 
 def main():
+    if sys.argv[1:2] == ["overlay-settings"]:
+        from .overlay_settings import exchange
+        try:
+            print(exchange(sys.argv[2:]), end="")
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            raise SystemExit(1)
+        return
     # Exact native GSR passthrough keeps every upstream flag available without
     # changing Layer's managed independent-source capture or RAM replay buffer.
     if sys.argv[1:2] in (["gsr-native"],["gsr-ipc"]):

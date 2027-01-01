@@ -35,8 +35,9 @@ pub struct Track {
     pub last_new_segment_at: f64,
     pub reported: bool,
     pub rows: VecDeque<Segment>,
-    // Closed segments are chronological: disk prefix, then RAM suffix.
-    spooled: usize,
+    // First row still waiting for a disk transfer. Earlier rows may include
+    // RAM-only replay history from before the ordinary recording started.
+    write_cursor: usize,
     ram_bytes: u64,
     next_file: u64,
     csv_offset: u64,
@@ -102,7 +103,7 @@ impl Track {
             last_new_segment_at: offset,
             reported: false,
             rows: VecDeque::new(),
-            spooled: 0,
+            write_cursor: 0,
             ram_bytes: 0,
             next_file: 0,
             csv_offset: 0,
@@ -281,12 +282,7 @@ impl Track {
         }
         Ok(rows)
     }
-    pub fn prune(
-        &mut self,
-        cutoff: f64,
-        archive_before: Option<f64>,
-        archive: &Path,
-    ) -> Result<()> {
+    pub fn expire(&mut self, cutoff: f64) -> Result<()> {
         self.refresh_segments()?;
         // Never drain the index before fallible I/O. A full disk must
         // leave the current row and all remaining media available for retry.
@@ -299,36 +295,47 @@ impl Track {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e.into()),
             }
-            if self.spooled == 0 {
+            if row.path.parent() == Some(self.path.as_path()) {
                 self.ram_bytes = self.ram_bytes.saturating_sub(row.bytes);
-            } else {
-                self.spooled -= 1;
             }
+            self.write_cursor = self.write_cursor.saturating_sub(1);
             self.rows.pop_front();
-        }
-        if let Some(before) = archive_before {
-            while let Some(row) = self.rows.get_mut(self.spooled) {
-                if self.offset + row.end >= before {
-                    break;
-                }
-                let parent = archive.join(&self.id);
-                fs::create_dir_all(&parent)?;
-                let target = parent.join(row.path.file_name().unwrap());
-                let mut file = tempfile::NamedTempFile::new_in(&parent)?;
-                let mut source = open_segment(&row.path)?;
-                std::io::copy(&mut source, file.as_file_mut())?;
-                file.persist(&target)?;
-                fs::remove_file(&row.path)?;
-                row.path = target;
-                self.ram_bytes = self.ram_bytes.saturating_sub(row.bytes);
-                self.spooled += 1;
-            }
         }
         for intervals in [&mut self.activity, &mut self.presence] {
             intervals.retain(|(_, end)| end.is_none_or(|end| end >= cutoff));
         }
         Ok(())
     }
+    pub fn spool_jobs(&mut self, start: f64, archive: &Path, jobs: &mut Vec<SpoolJob>) {
+        // Don't write old replay history to SSD when recording starts.
+        while self.rows.get(self.write_cursor).is_some_and(|r| self.offset + r.end <= start) {
+            self.write_cursor += 1;
+        }
+        // Queue only paths, never another in-memory copy of encoded video.
+        for row in self.rows.range(self.write_cursor..).take(4) {
+            jobs.push(SpoolJob {
+                source: row.path.clone(),
+                target: archive.join(&self.id).join(row.path.file_name().unwrap()),
+                bytes: row.bytes,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prune(&mut self, cutoff: f64, before: Option<f64>, archive: &Path) -> Result<()> {
+        self.expire(cutoff)?;
+        if let Some(before) = before {
+            let mut jobs = vec![];
+            self.spool_jobs(f64::NEG_INFINITY, archive, &mut jobs);
+            jobs.truncate(self.rows.iter().skip(self.write_cursor)
+                .take_while(|row| self.offset + row.end < before).count());
+            for job in jobs {
+                job.copy_durable()?.commit(self)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn active_in(&self, start: f64, end: f64) -> bool {
         self.meta["type"] != "audio"
             || self.meta["kind"] == "microphone"
@@ -350,6 +357,68 @@ impl Track {
         let active = self.path.join(format!("{:08}.mkv", self.next_file));
         self.ram_bytes
             .saturating_add(fs::symlink_metadata(active).map_or(0, |m| m.len()))
+    }
+}
+
+pub struct SpoolJob {
+    pub source: PathBuf,
+    target: PathBuf,
+    bytes: u64,
+}
+
+pub struct WrittenSegment {
+    job: SpoolJob,
+    identity: (u64, u64),
+    disk_identity: (u64, u64),
+}
+
+impl SpoolJob {
+    pub fn copy_durable(self) -> Result<WrittenSegment> {
+        use std::os::unix::fs::MetadataExt;
+        let mut source = open_segment(&self.source)?;
+        let meta = source.metadata()?;
+        anyhow::ensure!(self.bytes > 0 && meta.len() == self.bytes, "Segment size changed");
+        let parent = self.target.parent().unwrap();
+        match fs::create_dir(parent) {
+            Ok(()) => File::open(parent.parent().unwrap())?.sync_all()?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(parent)?.is_dir() => (),
+            Err(e) => return Err(e.into()),
+        }
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let copied = std::io::copy(&mut source, file.as_file_mut())?;
+        anyhow::ensure!(copied == self.bytes && file.as_file().metadata()?.len() == copied,
+                        "Incomplete segment write");
+        file.as_file().sync_all()?;
+        let saved = file.persist(&self.target)?.metadata()?;
+        File::open(parent)?.sync_all()?;
+        Ok(WrittenSegment {
+            job: self,
+            identity: (meta.dev(), meta.ino()),
+            disk_identity: (saved.dev(), saved.ino()),
+        })
+    }
+}
+
+impl WrittenSegment {
+    pub fn commit(self, track: &mut Track) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let job = self.job;
+        let row = track.rows.get_mut(track.write_cursor)
+            .filter(|row| row.path == job.source)
+            .ok_or_else(|| anyhow::anyhow!("Segment is no longer next in the recording"))?;
+        let target = fs::symlink_metadata(&job.target)?;
+        anyhow::ensure!(target.is_file() && target.len() == job.bytes
+            && (target.dev(), target.ino()) == self.disk_identity,
+            "Disk segment missing or incomplete");
+        let meta = fs::symlink_metadata(&row.path)?;
+        anyhow::ensure!((meta.dev(), meta.ino()) == self.identity && meta.len() == job.bytes,
+                        "Segment replaced during transfer");
+        fs::remove_file(&row.path)?;
+        row.path = job.target;
+        track.ram_bytes = track.ram_bytes.saturating_sub(row.bytes);
+        track.write_cursor += 1;
+        Ok(())
     }
 }
 
@@ -465,6 +534,45 @@ mod storage_tests {
         assert!(t.active_in(0., 20.));
         assert!(!t.active_in(60., 120.));
     }
+    #[test]
+    fn disk_ack_is_required_and_replaced_ram_segments_survive() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let mut t = track(root.path());
+        let src = t.path.join("00000000.mkv");
+        fs::write(&src, [3; 4096]).unwrap();
+        fs::write(t.path.join("segments.csv"), "00000000.mkv,0,2\n").unwrap();
+        t.expire(-100.).unwrap();
+        let mut jobs = vec![];
+        t.spool_jobs(f64::NEG_INFINITY, archive.path(), &mut jobs);
+        let ack = jobs.pop().unwrap().copy_durable().unwrap();
+        assert!(src.exists());
+        assert_eq!(fs::read(&ack.job.target).unwrap(), vec![3; 4096]);
+        fs::rename(&src, t.path.join("old")).unwrap();
+        fs::write(&src, [4; 4096]).unwrap();
+        assert!(ack.commit(&mut t).is_err());
+        assert_eq!(fs::read(&src).unwrap(), vec![4; 4096]);
+        assert_eq!(t.write_cursor, 0);
+    }
+
+    #[test]
+    fn lost_disk_copy_never_releases_ram() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let mut t = track(root.path());
+        let src = t.path.join("00000000.mkv");
+        fs::write(&src, [7; 2048]).unwrap();
+        fs::write(t.path.join("segments.csv"), "00000000.mkv,0,2\n").unwrap();
+        t.expire(-100.).unwrap();
+        let mut jobs = vec![];
+        t.spool_jobs(f64::NEG_INFINITY, archive.path(), &mut jobs);
+        let ack = jobs.pop().unwrap().copy_durable().unwrap();
+        fs::write(&ack.job.target, [1; 512]).unwrap();
+        assert!(ack.commit(&mut t).is_err());
+        assert_eq!(fs::read(&src).unwrap(), vec![7; 2048]);
+        assert_eq!(t.cache_bytes(), 2048);
+    }
+
     #[test]
     fn failing_spool_preserves_queue_and_cache_accounting() {
         let root = tempfile::tempdir().unwrap();

@@ -104,7 +104,7 @@ index c0a3576..760329b 100644
          ComboBox *language_combo_box_ptr = nullptr;
          CheckBox *exclude_metadata_checkbox_ptr = nullptr;
 diff --git a/include/gui/SettingsPage.hpp b/include/gui/SettingsPage.hpp
-index 3935109..c469cc7 100644
+index 3935109..729a394 100644
 --- a/include/gui/SettingsPage.hpp
 +++ b/include/gui/SettingsPage.hpp
 @@ -1,3 +1,4 @@
@@ -112,7 +112,7 @@ index 3935109..c469cc7 100644
  #pragma once
  
  #include "StaticPage.hpp"
-@@ -123,6 +124,8 @@ namespace gsr {
+@@ -123,17 +124,15 @@ namespace gsr {
          std::unique_ptr<List> create_container_section();
          std::unique_ptr<List> create_replay_time_entry();
          std::unique_ptr<List> create_replay_time();
@@ -121,7 +121,18 @@ index 3935109..c469cc7 100644
          std::unique_ptr<List> create_replay_storage();
          std::unique_ptr<RadioButton> create_start_replay_automatically();
          std::unique_ptr<Widget> create_start_replay_automatically_section();
-@@ -183,6 +186,7 @@ namespace gsr {
+         std::unique_ptr<CheckBox> create_restart_replay_on_save();
+-        std::unique_ptr<Label> create_estimated_replay_file_size();
+-        void update_estimated_replay_file_size(std::string_view replay_storage_type);
+         void update_replay_time_text();
+         std::unique_ptr<Widget> create_organize_into_folders();
+         std::unique_ptr<Widget> create_organize_into_filename();
+-        std::unique_ptr<Label> create_estimated_record_file_size();
+-        void update_estimated_record_file_size();
+         std::unique_ptr<CheckBox> create_led_indicator();
+         std::unique_ptr<CheckBox> create_notifications();
+         std::unique_ptr<List> create_indicator();
+@@ -183,6 +182,7 @@ namespace gsr {
          ScrollablePage *settings_scrollable_page_ptr = nullptr;
          List *settings_list_ptr = nullptr;
          List *area_size_list_ptr = nullptr;
@@ -129,7 +140,25 @@ index 3935109..c469cc7 100644
          List *video_resolution_list_ptr = nullptr;
          List *restore_portal_session_list_ptr = nullptr;
          List *color_range_list_ptr = nullptr;
-@@ -227,6 +231,8 @@ namespace gsr {
+@@ -194,6 +194,9 @@ namespace gsr {
+         Entry *area_height_entry_ptr = nullptr;
+         Entry *video_width_entry_ptr = nullptr;
+         Entry *video_height_entry_ptr = nullptr;
++        void update_layer_estimate();
++        Entry *estimate_seconds = nullptr;
++        Label *estimate_label = nullptr;
+         Entry *framerate_entry_ptr = nullptr;
+         Entry *video_bitrate_entry_ptr = nullptr;
+         List *video_bitrate_list_ptr = nullptr;
+@@ -213,7 +216,6 @@ namespace gsr {
+         List *kick_stream_list_ptr = nullptr;
+         List *whip_stream_list_ptr = nullptr;
+         CheckBox *restart_replay_on_save = nullptr;
+-        Label *estimated_file_size_ptr = nullptr;
+         RadioButton *organize_folders_radio_button_ptr = nullptr;
+         RadioButton *organize_filename_radio_button_ptr = nullptr;
+         Button *save_directory_button_ptr = nullptr;
+@@ -227,6 +229,8 @@ namespace gsr {
          Entry *stream_url_entry_ptr = nullptr;
          Entry *stream_key_entry_ptr = nullptr;
          Entry *replay_time_entry_ptr = nullptr;
@@ -779,15 +808,20 @@ index 9348807..835c953 100644
  
          std::string content =
 diff --git a/src/gui/GlobalSettingsPage.cpp b/src/gui/GlobalSettingsPage.cpp
-index 4b5f805..be98649 100644
+index 4b5f805..ab4436b 100644
 --- a/src/gui/GlobalSettingsPage.cpp
 +++ b/src/gui/GlobalSettingsPage.cpp
-@@ -1,3 +1,4 @@
+@@ -1,6 +1,9 @@
 +/* Modified by Layer on 2026-11-11: independent-source recording and native editor integration. */
  #include "../../include/gui/GlobalSettingsPage.hpp"
  
  #include "../../include/Overlay.hpp"
-@@ -236,6 +237,21 @@ namespace gsr {
++#include "../../include/Process.hpp"
++#include "../../include/gui/Entry.hpp"
+ #include "../../include/Theme.hpp"
+ #include "../../include/Utils.hpp"
+ #include "../../include/Translation.hpp"
+@@ -236,6 +239,21 @@ namespace gsr {
          return list;
      }
  
@@ -809,7 +843,7 @@ index 4b5f805..be98649 100644
      std::unique_ptr<List> GlobalSettingsPage::create_replay_on_off_hotkey_options() {
          auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
  
-@@ -269,7 +285,7 @@ namespace gsr {
+@@ -269,7 +287,7 @@ namespace gsr {
      std::unique_ptr<List> GlobalSettingsPage::create_replay_partial_save_1min_hotkey_options() {
          auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
  
@@ -818,7 +852,7 @@ index 4b5f805..be98649 100644
          auto save_replay_1_min_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), "", mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
          save_replay_1_min_button_ptr = save_replay_1_min_button.get();
          list->add_widget(std::move(save_replay_1_min_button));
-@@ -284,7 +300,7 @@ namespace gsr {
+@@ -284,7 +302,7 @@ namespace gsr {
      std::unique_ptr<List> GlobalSettingsPage::create_replay_partial_save_10min_hotkey_options() {
          auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
  
@@ -827,7 +861,7 @@ index 4b5f805..be98649 100644
          auto save_replay_10_min_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), "", mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
          save_replay_10_min_button_ptr = save_replay_10_min_button.get();
          list->add_widget(std::move(save_replay_10_min_button));
-@@ -471,6 +487,7 @@ namespace gsr {
+@@ -471,6 +489,7 @@ namespace gsr {
          list_ptr->add_widget(create_enable_keyboard_hotkeys_button());
          list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, subsection->get_inner_size().x));
          list_ptr->add_widget(create_show_hide_hotkey_options());
@@ -835,7 +869,7 @@ index 4b5f805..be98649 100644
          list_ptr->add_widget(create_replay_on_off_hotkey_options());
          list_ptr->add_widget(create_replay_save_hotkey_options());
          list_ptr->add_widget(create_replay_partial_save_1min_hotkey_options());
-@@ -501,8 +518,8 @@ namespace gsr {
+@@ -501,8 +520,8 @@ namespace gsr {
          list_ptr->add_widget(create_joystick_hotkey_text(&get_theme().ps4_home_texture, &get_theme().ps4_dpad_down_texture, 2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()), TR("to save a replay")));
          list_ptr->add_widget(create_joystick_hotkey_text(&get_theme().ps4_home_texture, &get_theme().ps4_dpad_left_texture, 2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()), TR("to start/stop recording")));
          list_ptr->add_widget(create_joystick_hotkey_text(&get_theme().ps4_home_texture, &get_theme().ps4_dpad_right_texture, 2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()), TR("to turn replay on/off")));
@@ -846,7 +880,81 @@ index 4b5f805..be98649 100644
          return subsection;
      }
  
-@@ -710,6 +727,7 @@ namespace gsr {
+@@ -641,6 +660,65 @@ namespace gsr {
+         return std::make_unique<Subsection>(TR("Application info"), std::move(list), mgl::vec2f(parent_page->get_inner_size().x, 0.0f));
+     }
+ 
++    static std::unique_ptr<Subsection> layer_options(ScrollablePage *page) {
++        auto list = std::make_unique<List>(List::Orientation::VERTICAL);
++        List *fields = list.get();
++        auto section = std::make_unique<Subsection>("Layer", std::move(list), mgl::vec2f(page->get_inner_size().x, 0.0f));
++        const char *font = get_theme().body_font_desc.c_str();
++        auto label = [fields, font](const char *text) {
++            auto item = std::make_unique<Label>(font, text, get_color_theme().text_color);
++            auto *ptr = item.get();
++            fields->add_widget(std::move(item));
++            return ptr;
++        };
++        const char *read_args[] = {"layer", "overlay-settings", nullptr};
++        std::string data;
++        if(exec_program_get_stdout(read_args, data, false) != 0 || data.size() < 5 || data[3] != '\n') {
++            label("Could not load Layer settings.");
++            return section;
++        }
++        label("Recording folder");
++        auto folder = std::make_unique<Entry>(font, "", section->get_inner_size().x - 4.0f);
++        auto *path = folder.get();
++        path->set_text(data.substr(4));
++        fields->add_widget(std::move(folder));
++        auto toggle = [fields, font, &data](const char *name, size_t index) {
++            auto checkbox = std::make_unique<CheckBox>(font, name);
++            auto *ptr = checkbox.get();
++            ptr->set_checked(data[index] == '1');
++            fields->add_widget(std::move(checkbox));
++            return ptr;
++        };
++        auto *startup = toggle("Start replay with the Layer service", 0);
++        auto *keys = toggle("Enable Layer shortcuts", 1);
++        auto *independent = toggle("Keep Layer replay separate from GSR", 2);
++        auto apply = std::make_unique<Button>(font, "Save Layer settings", mgl::vec2f(0, 0), mgl::Color(0, 0, 0, 120));
++        auto *button = apply.get();
++        fields->add_widget(std::move(apply));
++        auto *status = label("Replay startup applies on next service start.");
++        auto changed = [status](auto) { status->set_text("Unsaved Layer settings"); };
++        path->on_changed = changed;
++        startup->on_changed = keys->on_changed = independent->on_changed = changed;
++        button->on_click = [=, previous = data]() mutable {
++            const std::string dir(path->get_text());
++            std::string flags = "000";
++            flags[0] += startup->is_checked();
++            flags[1] += keys->is_checked();
++            flags[2] += independent->is_checked();
++            const std::string old_flags = previous.substr(0, 3);
++            const char *args[] = {"layer", "overlay-settings", old_flags.c_str(), previous.c_str()+4,
++                                  flags.c_str(), dir.c_str(), nullptr};
++            std::string response;
++            if(exec_program_get_stdout(args, response, false) == 0 && response == "OK") {
++                previous = flags + "\n" + dir;
++                status->set_text("Saved. Startup changes apply next session.");
++            } else {
++                status->set_text("Not saved. Check folder or reopen settings.");
++            }
++        };
++        return section;
++    }
++
+     void GlobalSettingsPage::add_widgets() {
+         auto scrollable_page = std::make_unique<ScrollablePage>(content_page_ptr->get_inner_size());
+         scrollable_page_ptr = scrollable_page.get();
+@@ -648,6 +726,7 @@ namespace gsr {
+         auto settings_list = std::make_unique<List>(List::Orientation::VERTICAL);
+         settings_list->set_spacing(0.018f);
+         settings_list->add_widget(create_other_settings_subsection(scrollable_page.get()));
++        settings_list->add_widget(layer_options(scrollable_page.get()));
+         settings_list->add_widget(create_appearance_subsection(scrollable_page.get()));
+         settings_list->add_widget(create_startup_subsection(scrollable_page.get()));
+         settings_list->add_widget(create_keyboard_hotkey_subsection(scrollable_page.get()));
+@@ -710,6 +789,7 @@ namespace gsr {
          take_screenshot_window_button_ptr->set_text(config.screenshot_config.take_screenshot_window_hotkey.to_string());
  
          show_hide_button_ptr->set_text(config.main_config.show_hide_hotkey.to_string());
@@ -854,7 +962,7 @@ index 4b5f805..be98649 100644
      }
  
      void GlobalSettingsPage::save() {
-@@ -800,6 +818,8 @@ namespace gsr {
+@@ -800,6 +880,8 @@ namespace gsr {
                  return take_screenshot_region_button_ptr;
              case ConfigureHotkeyType::TAKE_SCREENSHOT_WINDOW:
                  return take_screenshot_window_button_ptr;
@@ -863,7 +971,7 @@ index 4b5f805..be98649 100644
              case ConfigureHotkeyType::SHOW_HIDE:
                  return show_hide_button_ptr;
          }
-@@ -834,6 +854,8 @@ namespace gsr {
+@@ -834,6 +916,8 @@ namespace gsr {
                  return &config.screenshot_config.take_screenshot_region_hotkey;
              case ConfigureHotkeyType::TAKE_SCREENSHOT_WINDOW:
                  return &config.screenshot_config.take_screenshot_window_hotkey;
@@ -872,7 +980,7 @@ index 4b5f805..be98649 100644
              case ConfigureHotkeyType::SHOW_HIDE:
                  return &config.main_config.show_hide_hotkey;
          }
-@@ -854,7 +876,8 @@ namespace gsr {
+@@ -854,7 +938,8 @@ namespace gsr {
              &config.screenshot_config.take_screenshot_hotkey,
              &config.screenshot_config.take_screenshot_region_hotkey,
              &config.screenshot_config.take_screenshot_window_hotkey,
@@ -882,7 +990,7 @@ index 4b5f805..be98649 100644
          };
          for(ConfigHotkey *config_hotkey : config_hotkeys) {
              callback(config_hotkey);
-@@ -882,10 +905,10 @@ namespace gsr {
+@@ -882,10 +967,10 @@ namespace gsr {
                  hotkey_configure_action_name = TR("Save replay");
                  break;
              case ConfigureHotkeyType::REPLAY_SAVE_1_MIN:
@@ -895,7 +1003,7 @@ index 4b5f805..be98649 100644
                  break;
              case ConfigureHotkeyType::RECORD_START_STOP:
                  hotkey_configure_action_name = TR("Start/stop recording");
-@@ -918,6 +941,9 @@ namespace gsr {
+@@ -918,6 +1003,9 @@ namespace gsr {
                      hotkey_configure_action_name = TR("Take a screenshot with desktop portal");
                  break;
              }
@@ -906,7 +1014,7 @@ index 4b5f805..be98649 100644
                  hotkey_configure_action_name = TR("Show/hide UI");
                  break;
 diff --git a/src/gui/SettingsPage.cpp b/src/gui/SettingsPage.cpp
-index c0a3872..3064c46 100644
+index c0a3872..cb69845 100644
 --- a/src/gui/SettingsPage.cpp
 +++ b/src/gui/SettingsPage.cpp
 @@ -1,3 +1,4 @@
@@ -914,7 +1022,28 @@ index c0a3872..3064c46 100644
  #include "../../include/gui/SettingsPage.hpp"
  #include "../../include/gui/GsrPage.hpp"
  #include "../../include/gui/Label.hpp"
-@@ -227,9 +228,23 @@ namespace gsr {
+@@ -111,6 +112,20 @@ namespace gsr {
+         add_widgets();
+         add_page_specific_widgets();
+         load();
++        if(type != Type::STREAM) {
++            auto refresh = [this](std::string_view) { update_layer_estimate(); };
++            for(auto *field : {video_bitrate_entry_ptr, framerate_entry_ptr, video_width_entry_ptr,
++                               video_height_entry_ptr, area_width_entry_ptr, area_height_entry_ptr,
++                               estimate_seconds, replay_short_save_duration_entry_ptr, replay_long_save_duration_entry_ptr}) {
++                if(field)
++                    field->on_changed = refresh;
++            }
++            video_codec_box_ptr->on_selection_changed = [this](std::string_view, std::string_view) {
++                update_layer_estimate();
++                return true;
++            };
++            update_layer_estimate();
++        }
+     }
+ 
+     std::unique_ptr<RadioButton> SettingsPage::create_view_radio_button() {
+@@ -227,9 +242,23 @@ namespace gsr {
      }
  
      std::unique_ptr<Widget> SettingsPage::create_change_video_resolution_section() {
@@ -940,7 +1069,117 @@ index c0a3872..3064c46 100644
      }
  
      std::unique_ptr<Widget> SettingsPage::create_capture_target_section() {
-@@ -1109,15 +1124,26 @@ namespace gsr {
+@@ -891,7 +920,7 @@ namespace gsr {
+     std::unique_ptr<List> SettingsPage::create_video_bitrate_entry() {
+         auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+         auto video_bitrate_entry = std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "8000", (int)(2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 5));
+-        video_bitrate_entry->set_number_mode(true, 1, 500000);
++        video_bitrate_entry->set_number_mode(true, type == Type::STREAM ? 1 : 1000, type == Type::STREAM ? 500000 : 200000);
+         video_bitrate_entry_ptr = video_bitrate_entry.get();
+         list->add_widget(std::move(video_bitrate_entry));
+ 
+@@ -999,7 +1028,7 @@ namespace gsr {
+ 
+     std::unique_ptr<Entry> SettingsPage::create_framerate_entry() {
+         auto framerate_entry = std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "60", (int)(2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 3));
+-        framerate_entry->set_number_mode(true, 1, 500);
++        framerate_entry->set_number_mode(true, 1, type == Type::STREAM ? 500 : 240);
+         framerate_entry_ptr = framerate_entry.get();
+         return framerate_entry;
+     }
+@@ -1073,11 +1102,91 @@ namespace gsr {
+         return list;
+     }
+ 
++    static std::string duration_text(int seconds) {
++        return std::to_string(seconds / 60) + "m " + std::to_string(seconds % 60) + "s";
++    }
++
++    void SettingsPage::update_layer_estimate() {
++        if(!estimate_label || (type == Type::REPLAY && !replay_time_entry_ptr))
++            return;
++        const auto quality = video_quality_box_ptr->get_selected_id();
++        const auto codec = video_codec_box_ptr->get_selected_id();
++        const auto area = record_area_box_ptr->get_selected_id();
++        const bool replay = type == Type::REPLAY;
++        const int seconds = sv_to_int<int>((replay ? replay_time_entry_ptr : estimate_seconds)->get_text());
++        const int fps = sv_to_int<int>(framerate_entry_ptr->get_text());
++        const bool fixed = quality == "custom";
++        double mbps = sv_to_int<int>(video_bitrate_entry_ptr->get_text()) / 1000.0;
++        mgl::vec2i size(1920, 1080);
++        if(!capture_options.monitors.empty())
++            size = capture_options.monitors.front().size;
++        for(const auto &monitor : capture_options.monitors)
++            if(monitor.name == area)
++                size = monitor.size;
++        if(area == "focused") {
++            size = {sv_to_int<int>(area_width_entry_ptr->get_text()), sv_to_int<int>(area_height_entry_ptr->get_text())};
++        } else if(change_video_resolution_checkbox_ptr->is_checked()) {
++            const double scale = std::min({1.0, sv_to_int<int>(video_width_entry_ptr->get_text()) / std::max(1.0, (double)size.x),
++                                                sv_to_int<int>(video_height_entry_ptr->get_text()) / std::max(1.0, (double)size.y)});
++            size = {int(size.x * scale), int(size.y * scale)};
++        }
++        // QP is content dependent. Use a planning range around a 1080p60
++        // H.264 baseline, never present it as a guaranteed cap.
++        if(!fixed) {
++            const double baseline = quality == "medium" ? 8 : quality == "high" ? 16 : quality == "very_high" ? 30 : 50;
++            const double factor = codec.find("av1") == 0 ? 0.6 : codec.find("hevc") == 0 ? 0.75 : 1.0;
++            mbps = baseline * factor * (size.x / 1920.0) * (size.y / 1080.0) * (fps / 60.0);
++        }
++        if(seconds <= 0 || fps <= 0 || mbps <= 0) {
++            estimate_label->set_text("Enter duration, frame rate and video settings.");
++            return;
++        }
++        auto amount = [mbps, fixed](int time) {
++            const double mb = mbps * time / 8.0;
++            const double n = mb >= 1000 ? mb / 1000 : mb;
++            const char *unit = mb >= 1000 ? "GB" : "MB";
++            char buf[80];
++            if(fixed)
++                snprintf(buf, sizeof(buf), "%.2f %s", n, unit);
++            else
++                snprintf(buf, sizeof(buf), "%.2f to %.2f %s", n * 0.5, n * 2, unit);
++            return std::string(buf);
++        };
++        std::string text = "File (" + duration_text(seconds) + ")   ~" + amount(seconds);
++        if(replay) {
++            text += "\nLayer RAM (" + duration_text(seconds + 6) + ")   ~" + amount(seconds + 6);
++            const int short_time = std::clamp(sv_to_int<int>(replay_short_save_duration_entry_ptr->get_text()), 1, seconds);
++            const int long_time = std::clamp(sv_to_int<int>(replay_long_save_duration_entry_ptr->get_text()), short_time, seconds);
++            text += "\nShort (" + duration_text(short_time) + ")   ~" + amount(short_time);
++            text += "\nLong (" + duration_text(long_time) + ")   ~" + amount(long_time);
++        } else {
++            text += "\nLayer RAM per 2s segment   ~" + amount(2);
++            text += "\nSlow disks can queue extra segments.";
++        }
++        text += fixed ? "\nVideo only, per display" : "\nVideo per display, varies by scene";
++        estimate_label->set_text(text);
++    }
++
+     std::unique_ptr<Widget> SettingsPage::create_video_section() {
+         auto video_section_list = std::make_unique<List>(List::Orientation::VERTICAL);
+         video_section_list->add_widget(create_video_quality_section());
+         video_section_list->add_widget(create_video_codec());
+         video_section_list->add_widget(create_framerate_section());
++        if(type != Type::STREAM) {
++            const char *font = get_theme().body_font_desc.c_str();
++            if(type == Type::RECORD) {
++                auto row = std::make_unique<List>(List::Orientation::HORIZONTAL);
++                row->add_widget(std::make_unique<Label>(font, "Estimate for (seconds)", get_color_theme().text_color));
++                auto duration = std::make_unique<Entry>(font, "60", 7.0f * mgl::Text::get_font_size_from_font_description(font));
++                estimate_seconds = duration.get();
++                duration->set_number_mode(true, 1, 86400);
++                row->add_widget(std::move(duration));
++                video_section_list->add_widget(std::move(row));
++            }
++            auto estimate = std::make_unique<Label>(font, "", get_color_theme().text_color);
++            estimate_label = estimate.get();
++            video_section_list->add_widget(std::move(estimate));
++        }
+         video_section_list->add_widget(create_record_cursor_section());
+         video_section_list->add_widget(create_enable_vulkan_video_encoding_section());
+         return std::make_unique<Subsection>(TR("Video"), std::move(video_section_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
+@@ -1109,24 +1218,34 @@ namespace gsr {
              const bool focused_selected = id == "focused";
              const bool portal_selected = id == "portal";
              area_size_list_ptr->set_visible(focused_selected);
@@ -949,6 +1188,7 @@ index c0a3872..3064c46 100644
 +            video_resolution_list_ptr->set_visible(!focused_selected && video_resolution_preset_ptr->get_selected_id() == "custom");
 +            video_resolution_preset_ptr->set_visible(!focused_selected);
              restore_portal_session_list_ptr->set_visible(portal_selected);
++            update_layer_estimate();
              return true;
          };
  
@@ -966,11 +1206,31 @@ index c0a3872..3064c46 100644
 +                video_height_entry_ptr->set_text(std::string(id.substr(separator + 1)));
 +            }
 +            video_resolution_list_ptr->set_visible(record_area_box_ptr->get_selected_id() != "focused" && id == "custom");
++            update_layer_estimate();
 +            return true;
          };
  
          video_quality_box_ptr->on_selection_changed = [this](std::string_view, std::string_view id) {
-@@ -1223,6 +1249,24 @@ namespace gsr {
+             const bool custom_selected = id == "custom";
+             video_bitrate_list_ptr->set_visible(custom_selected);
+-
+-            if(estimated_file_size_ptr)
+-                estimated_file_size_ptr->set_visible(custom_selected);
+-
++            update_layer_estimate();
+             return true;
+         };
+         video_quality_box_ptr->on_selection_changed("", video_quality_box_ptr->get_selected_id());
+@@ -1205,7 +1324,7 @@ namespace gsr {
+         auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+ 
+         auto replay_time_entry = std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "60", 2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 4);
+-        replay_time_entry->set_number_mode(true, 1, 86400);
++        replay_time_entry->set_number_mode(true, 5, 86400);
+         replay_time_entry_ptr = replay_time_entry.get();
+         list->add_widget(std::move(replay_time_entry));
+ 
+@@ -1223,6 +1342,24 @@ namespace gsr {
          return replay_time_list;
      }
  
@@ -986,24 +1246,123 @@ index c0a3872..3064c46 100644
 +    }
 +
 +    std::unique_ptr<List> SettingsPage::create_replay_save_durations() {
-+        auto list = std::make_unique<List>(List::Orientation::VERTICAL);
-+        list->add_widget(create_replay_save_duration(TR("Short save duration in seconds:"), config.replay_config.short_save_duration, &replay_short_save_duration_entry_ptr));
-+        list->add_widget(create_replay_save_duration(TR("Long save duration in seconds:"), config.replay_config.long_save_duration, &replay_long_save_duration_entry_ptr));
++        auto list = std::make_unique<List>(List::Orientation::HORIZONTAL);
++        list->add_widget(create_replay_save_duration("Short clip (seconds)", config.replay_config.short_save_duration, &replay_short_save_duration_entry_ptr));
++        list->add_widget(create_replay_save_duration("Long clip (seconds)", config.replay_config.long_save_duration, &replay_long_save_duration_entry_ptr));
 +        return list;
 +    }
 +
      std::unique_ptr<List> SettingsPage::create_replay_storage() {
          auto list = std::make_unique<List>(List::Orientation::VERTICAL);
          list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Where should temporary replay data be stored?"), get_color_theme().text_color));
-@@ -1399,6 +1443,7 @@ namespace gsr {
+@@ -1231,12 +1368,9 @@ namespace gsr {
+         replay_storage_button->add_item(TR("RAM"), "ram");
+         replay_storage_button->add_item(TR("Disk (Not recommended on SSDs)"), "disk");
+ 
+-        replay_storage_button->on_selection_changed = [this](std::string_view, std::string_view id) {
+-            update_estimated_replay_file_size(id);
+-            return true;
+-        };
+-
+         list->add_widget(std::move(replay_storage_button));
++        list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(),
++            "GSR storage only. Layer buffers replay in RAM.", get_color_theme().text_color));
+         return list;
+     }
+ 
+@@ -1266,22 +1400,6 @@ namespace gsr {
+         return checkbox;
+     }
+ 
+-    std::unique_ptr<Label> SettingsPage::create_estimated_replay_file_size() {
+-        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video max file size in RAM: 57.60MB", get_color_theme().text_color);
+-        estimated_file_size_ptr = label.get();
+-        return label;
+-    }
+-
+-    void SettingsPage::update_estimated_replay_file_size(std::string_view replay_storage_type) {
+-        const int64_t replay_time_seconds = sv_to_int<int64_t>(replay_time_entry_ptr->get_text());
+-        const int64_t video_bitrate_kbps = sv_to_int<int64_t>(video_bitrate_entry_ptr->get_text());
+-        const double video_filesize_mb = ((double)replay_time_seconds * (double)video_bitrate_kbps) / 8192.0;
+-
+-        char buffer[256];
+-        snprintf(buffer, sizeof(buffer), TR("Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size."), replay_storage_type == "ram" ? TR("in RAM") : TR("on disk"), video_filesize_mb);
+-        estimated_file_size_ptr->set_text(buffer);
+-    }
+-
+     void SettingsPage::update_replay_time_text() {
+         int seconds = sv_to_int<int>(replay_time_entry_ptr->get_text());
+ 
+@@ -1395,12 +1513,12 @@ namespace gsr {
+ 
+     void SettingsPage::add_replay_widgets() {
+         auto file_info_list = std::make_unique<List>(List::Orientation::VERTICAL);
+-        auto file_info_data_list = std::make_unique<List>(List::Orientation::HORIZONTAL);
++        auto file_info_data_list = std::make_unique<List>(List::Orientation::VERTICAL);
          file_info_data_list->add_widget(create_save_directory(TR("Directory to save replays:")));
          file_info_data_list->add_widget(create_container_section());
          file_info_data_list->add_widget(create_replay_time());
 +        file_info_data_list->add_widget(create_replay_save_durations());
          file_info_list->add_widget(std::move(file_info_data_list));
-         file_info_list->add_widget(create_estimated_replay_file_size());
+-        file_info_list->add_widget(create_estimated_replay_file_size());
          settings_list_ptr->add_widget(std::make_unique<Subsection>(TR("File info"), std::move(file_info_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f)));
-@@ -1897,6 +1942,14 @@ namespace gsr {
+ 
+         auto general_list = std::make_unique<List>(List::Orientation::VERTICAL);
+@@ -1427,13 +1545,10 @@ namespace gsr {
+         view_radio_button_ptr->on_selection_changed(TR("Simple"), "simple");
+ 
+         replay_time_entry_ptr->on_changed = [this](std::string_view) {
+-            update_estimated_replay_file_size(replay_storage_button_ptr->get_selected_id());
+             update_replay_time_text();
++            update_layer_estimate();
+         };
+ 
+-        video_bitrate_entry_ptr->on_changed = [this](std::string_view) {
+-            update_estimated_replay_file_size(replay_storage_button_ptr->get_selected_id());
+-        };
+     }
+ 
+     std::unique_ptr<Widget> SettingsPage::create_organize_into_folders() {
+@@ -1466,28 +1581,12 @@ namespace gsr {
+         return list;
+     }
+ 
+-    std::unique_ptr<Label> SettingsPage::create_estimated_record_file_size() {
+-        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video file size per minute (excluding audio): 345.60MB", get_color_theme().text_color);
+-        estimated_file_size_ptr = label.get();
+-        return label;
+-    }
+-
+-    void SettingsPage::update_estimated_record_file_size() {
+-        const int64_t video_bitrate_bps = sv_to_int<int64_t>(video_bitrate_entry_ptr->get_text()) * 1000LL / 8LL;
+-        const double video_filesize_mb_per_minute = (60.0 * (double)video_bitrate_bps) / 1000.0 / 1000.0 * 1.024;
+-
+-        char buffer[512];
+-        snprintf(buffer, sizeof(buffer), TR("Estimated video file size per minute (excluding audio): %.2fMB"), video_filesize_mb_per_minute);
+-        estimated_file_size_ptr->set_text(buffer);
+-    }
+-
+     void SettingsPage::add_record_widgets() {
+         auto file_info_list = std::make_unique<List>(List::Orientation::VERTICAL);
+         auto file_info_data_list = std::make_unique<List>(List::Orientation::HORIZONTAL);
+         file_info_data_list->add_widget(create_save_directory(TR("Directory to save videos:")));
+         file_info_data_list->add_widget(create_container_section());
+         file_info_list->add_widget(std::move(file_info_data_list));
+-        file_info_list->add_widget(create_estimated_record_file_size());
+ 
+         settings_list_ptr->add_widget(std::make_unique<Subsection>(TR("File info"), std::move(file_info_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f)));
+ 
+@@ -1510,9 +1609,6 @@ namespace gsr {
+         };
+         view_radio_button_ptr->on_selection_changed(TR("Simple"), "simple");
+ 
+-        video_bitrate_entry_ptr->on_changed = [this](std::string_view) {
+-            update_estimated_record_file_size();
+-        };
+     }
+ 
+     std::unique_ptr<ComboBox> SettingsPage::create_streaming_service_box() {
+@@ -1897,6 +1993,14 @@ namespace gsr {
          if(record_options.video_height < 32)
              record_options.video_height = 32;
          video_height_entry_ptr->set_text(std::to_string(record_options.video_height));
@@ -1018,7 +1377,7 @@ index c0a3872..3064c46 100644
  
          if(record_options.fps < 1)
              record_options.fps = 1;
-@@ -1925,6 +1978,21 @@ namespace gsr {
+@@ -1925,6 +2029,21 @@ namespace gsr {
          if(config.replay_config.replay_time > 86400)
              config.replay_config.replay_time = 86400;
          replay_time_entry_ptr->set_text(std::to_string(config.replay_config.replay_time));
@@ -1040,7 +1399,7 @@ index c0a3872..3064c46 100644
      }
  
      void SettingsPage::load_record() {
-@@ -1994,8 +2062,8 @@ namespace gsr {
+@@ -1994,8 +2113,8 @@ namespace gsr {
          record_options.record_area_option = record_area_box_ptr->get_selected_id();
          record_options.record_area_width = sv_to_int<int32_t>(area_width_entry_ptr->get_text());
          record_options.record_area_height = sv_to_int<int32_t>(area_height_entry_ptr->get_text());
@@ -1051,7 +1410,20 @@ index c0a3872..3064c46 100644
          record_options.fps = sv_to_int<int32_t>(framerate_entry_ptr->get_text());
          record_options.video_bitrate = sv_to_int<int32_t>(video_bitrate_entry_ptr->get_text());
          record_options.change_video_resolution = change_video_resolution_checkbox_ptr->is_checked();
-@@ -2087,6 +2155,24 @@ namespace gsr {
+@@ -2059,6 +2178,12 @@ namespace gsr {
+             video_height_entry_ptr->set_text("32");
+         }
+ 
++        if(type != Type::STREAM) {
++            record_options.fps = std::clamp(record_options.fps, 1, 240);
++            record_options.video_bitrate = std::clamp(record_options.video_bitrate, 1000, 200000);
++            framerate_entry_ptr->set_text(std::to_string(record_options.fps));
++            video_bitrate_entry_ptr->set_text(std::to_string(record_options.video_bitrate));
++        }
+         if(record_options.fps < 1) {
+             record_options.fps = 1;
+             framerate_entry_ptr->set_text("1");
+@@ -2087,6 +2212,24 @@ namespace gsr {
              config.replay_config.replay_time = 5;
              replay_time_entry_ptr->set_text("5");
          }

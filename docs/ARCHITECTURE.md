@@ -29,9 +29,9 @@ GSR is authoritative for capture inventory. Optional Hyprland, Sway and X11 adap
 
 ## RAM and disk
 
-Replay media and segment metadata live in private mode-0700 directories under `/dev/shm/layer-<uid>/buffer-*`. The filesystem must be tmpfs/ramfs and have enough free memory. Replay never silently switches to disk.
+Replay media and segment metadata live in private mode-0700 directories under `/dev/shm/layer-<uid>/buffer-*`. The filesystem must be tmpfs/ramfs and have enough free memory. Replay alone does not spool media to disk.
 
-Expired unsaved replay segments are removed. During ordinary recording, older closed segments move to a durable application-cache spool; a save can combine spooled history and the current RAM ring. Saved projects use the configured library. Thumbnails, waveforms, proxies, stabilization data and rendered previews use caches. Normal shutdown removes the active ring; failures may retain recoverable diagnostics/media. Uninstall preserves user projects/settings/caches.
+Expired unsaved replay segments are removed. During ordinary recording, a background worker copies closed segments to a private disk cache in bounded batches. The recorder verifies the byte count, syncs the file and parent directory and checks file identities before unlinking the RAM copy. Concurrent replay reads the same segments without a second encode. Saves can combine disk and RAM segments. Saved projects use the configured library. Thumbnails, waveforms, proxies, stabilization data and rendered previews use caches. Normal shutdown removes the active ring; failures may retain recoverable diagnostics/media. Uninstall preserves user projects/settings/caches.
 
 ## Native archive/editor
 

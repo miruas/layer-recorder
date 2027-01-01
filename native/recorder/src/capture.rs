@@ -23,7 +23,10 @@ pub const SEGMENT_STALL_SECONDS: f64 = 10.;
 fn segment_stalled(elapsed: f64, last_new_segment_at: f64) -> bool {
     elapsed - last_new_segment_at >= SEGMENT_STALL_SECONDS
 }
+type DiskBatch = thread::JoinHandle<Vec<(PathBuf, Result<crate::track::WrittenSegment>)>>;
+
 pub struct Recorder {
+    disk_batch: Option<DiskBatch>,
     pub running: bool,
     pub replay: bool,
     pub record_start: Option<f64>,
@@ -64,6 +67,7 @@ impl Recorder {
         let mut platform = Platform::new(root)?;
         let config = platform.call("settings")?;
         Ok(Self {
+            disk_batch: None,
             running: false,
             replay: false,
             record_start: None,
@@ -165,6 +169,7 @@ impl Recorder {
         // Allocate a fresh, private spool instead of reusing a guessed path.
         let spool = tempfile::Builder::new().prefix("recording-").tempdir_in(&self.cache)?;
         buffer_storage::check_private(spool.path())?;
+        fs::File::open(&self.cache)?.sync_all()?;
         self.root = Some(buffer_storage::create()?);
         self.archive = Some(spool.keep());
         self.origin = now();
@@ -464,6 +469,24 @@ impl Recorder {
         if changed { self.write_session()?; }
         Ok(())
     }
+    fn collect_disk_batch(&mut self, wait: bool) {
+        if !wait && self.disk_batch.as_ref().is_some_and(|batch| !batch.is_finished()) {
+            return;
+        }
+        let Some(batch) = self.disk_batch.take() else { return };
+        let Ok(results) = batch.join() else {
+            self.error("Disk writer stopped. RAM segments retained.".into());
+            return;
+        };
+        for (path, result) in results {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.path == path) {
+                if let Err(error) = result.and_then(|ack| ack.commit(track)) {
+                    self.error(format!("Recording storage: {error:#}"));
+                }
+            }
+        }
+    }
+
     pub fn tick(&mut self) {
         self.update_identity();
         if !self.running {
@@ -488,25 +511,33 @@ impl Recorder {
                 }
                 return Ok(());
             }
+            self.collect_disk_batch(false);
             let elapsed = now() - self.origin;
-            let cutoff = (elapsed - self.buffer_limit - 6.)
-                .min(self.record_start.map(|s| s - 3.).unwrap_or(f64::INFINITY));
+            let replay_cutoff = if self.replay { elapsed - self.buffer_limit - 6. } else { f64::INFINITY };
+            let cutoff = replay_cutoff.min(self.record_start.map_or(f64::INFINITY, |s| s - 3.));
             let archive = self.archive.as_ref().context("Recording spool")?.clone();
             let mut errors = vec![];
+            let mut jobs = vec![];
             for t in &mut self.tracks {
-                if let Err(e) = t.prune(
-                    cutoff,
-                    // Record-only sessions need only the muxer safety margin
-                    // in RAM. Concurrent replay retains the configured window.
-                    self.record_start.map(|_| elapsed - 6. - if self.replay { self.buffer_limit } else { 0. }),
-                    &archive,
-                ) {
+                if let Err(e) = t.expire(cutoff) {
                     errors.push(format!("Segment storage ({}): {e:#}", t.id));
+                } else if let Some(start) = self.record_start.filter(|_| self.disk_batch.is_none()) {
+                    // The muxer publishes a CSV row only after closing the file.
+                    // Concurrent replay can read that same segment from disk.
+                    t.spool_jobs(start, &archive, &mut jobs);
                 }
                 if !t.closed && !t.stopping && !t.alive() && !t.reported {
                     t.reported = true;
                     errors.push(t.error());
                 }
+            }
+            if !jobs.is_empty() {
+                self.disk_batch = Some(thread::Builder::new().name("layer-spool".into()).spawn(move || {
+                    jobs.into_iter().map(|job| {
+                        let path = job.source.parent().unwrap().to_owned();
+                        (path, job.copy_durable())
+                    }).collect()
+                })?);
             }
             for error in errors {
                 self.error(error);
@@ -634,6 +665,7 @@ impl Recorder {
             self.stop(false)?;
         }
         // On save failure, retain the recording marker and recoverable media.
+        self.collect_disk_batch(true);
         let project = self.snapshot(start, end, "recording")?;
         self.record_start = None;
         self.gsr_recording = false;
@@ -686,6 +718,7 @@ impl Recorder {
         )?))
     }
     fn cleanup(&mut self) {
+        self.collect_disk_batch(true);
         if let Some(path) = &self.root {
             let _ = fs::remove_dir_all(path);
         }
@@ -771,14 +804,21 @@ impl Recorder {
         std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
         private.create(&folder)?;
         private.create(folder.join("media"))?;
-        let staging = folder.join(".staging");
-        fs::create_dir(&staging)?;
+        // Stage ordinary saves beside the spool so closed files can be
+        // hard-linked even if the library is on a different filesystem.
+        let stage_root = if kind == "recording" {
+            self.archive.as_ref().context("Missing recording cache")?
+        } else {
+            &folder
+        };
+        let scratch = tempfile::Builder::new().prefix(".staging-").tempdir_in(stage_root)?;
+        let staging = scratch.path();
         let mut project = json!({"format":"katman","version":1,"id":util::id(),"name":application,"application":application,"kind":kind,"created":chrono::Local::now().to_rfc3339(),"duration":end-start,"sources":[],"sections":[],"warnings":self.errors.iter().chain(self.warnings.iter()).collect::<Vec<_>>()});
         for track in &mut self.tracks {
             if !track.active_in(start, end) {
                 continue;
             }
-            let outcome = save_track(track, start, end, &folder, &staging);
+            let outcome = save_track(track, start, end, &folder, staging);
             match outcome {
                 Ok(Some(item)) => {
                     let coverage = item["timeline_start"].as_f64().unwrap()
@@ -791,6 +831,10 @@ impl Recorder {
                     project["sources"].as_array_mut().unwrap().push(item);
                 }
                 Ok(None) => (),
+                Err(e) if kind == "recording" => {
+                    atomic_json(&folder.join("recovery.json"), &project)?;
+                    bail!("Recording track {} failed. Original segments retained: {e:#}", track.id);
+                }
                 Err(e) => project["warnings"]
                     .as_array_mut()
                     .unwrap()
@@ -830,7 +874,10 @@ impl Recorder {
             let _ = atomic_json(&folder.join("recovery.json"), &project);
             return Err(e);
         }
-        fs::remove_dir_all(staging)?;
+        fs::File::open(folder.join("media"))?.sync_all()?;
+        fs::File::open(&folder)?.sync_all()?;
+        fs::File::open(folder.parent().unwrap())?.sync_all()?;
+        drop(scratch);
         let path = path.to_string_lossy().into_owned();
         self.last_project = Some(path.clone());
         Ok(path)
@@ -888,8 +935,16 @@ fn save_track(
     for (i, row) in selected.iter().enumerate() {
         let copied = staging.join(format!("{}-{i}.mkv", t.id));
         let mut input = crate::track::open_segment(&row.path)?;
-        let mut output = fs::File::create_new(&copied)?;
-        std::io::copy(&mut input, &mut output)?;
+        if row.path.parent() != Some(t.path.as_path()) && fs::hard_link(&row.path, &copied).is_ok() {
+            use std::os::unix::fs::MetadataExt;
+            let original = input.metadata()?;
+            let linked = fs::symlink_metadata(&copied)?;
+            anyhow::ensure!(linked.is_file() && linked.dev() == original.dev()
+                && linked.ino() == original.ino(), "Recording segment changed while staging");
+        } else {
+            let mut output = fs::File::create_new(&copied)?;
+            std::io::copy(&mut input, &mut output)?;
+        }
         if fs::metadata(&copied)?.len() > 500 {
             copies.push((copied, row.start));
         }
@@ -933,6 +988,7 @@ fn save_track(
     if info["streams"].as_array().is_none_or(|v| v.is_empty()) {
         bail!("The media segment is empty.");
     }
+    fs::File::open(&dest)?.sync_all()?;
     let first = t.offset + copies[0].1;
     if t.meta["kind"] == "application"
         && !audio_content(&dest, (start - first).max(0.), end - start.max(first))

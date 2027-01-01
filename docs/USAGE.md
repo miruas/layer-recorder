@@ -18,11 +18,19 @@ Replay and ordinary recording can run together. Saving does not stop replay or s
 
 Displays and available audio sources are captured independently for selection afterward. PipeWire application/role streams are discovered dynamically. New saves omit application sources outside their saved time window and genuinely silent application tracks; microphones remain selectable. Voice/media separation requires the application to expose separate streams. PulseAudio fallback captures separate devices, with a warning that per-application selection is unavailable; restart capture to refresh that device inventory.
 
-### Replay memory and GSR settings
+### Alt+Z settings
 
-With replay off, Layer moves closed recording segments to a private disk cache after a six-second safety margin. With replay on, it keeps the configured replay window in RAM even during a normal recording. Memory use depends on the encoded bitrate.
+Open the gear menu in the Layer build of the GSR overlay. Under **Layer**, choose the recording folder, replay startup, shortcut handling and whether GSR can toggle Layer replay. Click **Save Layer settings**. Startup changes take effect the next time the Layer service starts.
 
-To run automatic replay only in Layer, disable automatic replay in the GSR overlay, enable `auto_replay` in Layer and create an empty file named `independent-replay` in `$XDG_CONFIG_HOME/katman` (normally `~/.config/katman`). The overlay switch then controls only GSR's own replay. Use Layer's buttons or shortcuts to save separate tracks. Turning on both recorders runs two encoders. Remove the file to restore mirrored replay switching.
+For Layer-only replay, turn off GSR replay autostart and enable both **Start replay with the Layer service** and **Keep Layer replay separate from GSR**. Use Layer's shortcuts to save clips. The last option manages the empty `independent-replay` file in the Layer configuration directory. Starting both recorders manually still runs two encoders.
+
+Open **Record** or **Instant Replay** and scroll to **Video**. The duration in Record is a calculator input, not a recording limit. For constant bitrate, the estimate in decimal MB is kbps × seconds / 8000. Quality presets show a rough range based on resolution, frame rate and codec. Actual sizes depend on scene motion. Estimates cover video for one display and exclude audio, container overhead and application memory.
+
+### Replay memory and recording storage
+
+Replay by itself keeps recent segments in RAM. The estimate includes a six-second margin. Ordinary recording sends each closed segment (normally two seconds) to the Layer disk cache in the background. When replay is also active, both modes can read the same saved segments. Earlier replay history stays in RAM until it expires.
+
+The recorder checks the bytes written and syncs the file and directory before removing the RAM copy. Slow storage may temporarily increase RAM usage. Keep enough space for the recording cache and the final project. The active segment is still in memory until it closes.
 
 ## Edit in the Layer window
 

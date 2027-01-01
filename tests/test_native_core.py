@@ -199,6 +199,28 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
         self.assertTrue(self.call('gsr-action',command='stream-off')['recording'])
         result=self.call('toggle-record');self.assertTrue(Path(result['saved']).is_file())
 
+    def test_record_during_replay_spools_only_recording_and_both_save(self):
+        state = self.call('toggle-replay')
+        ram = Path(state['buffer_directory'])
+        time.sleep(2.5)
+        spool = self.root/'cache'/'katman'
+        self.assertFalse(list(spool.glob('recording-*/*/*.mkv')))
+        self.call('toggle-record')
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            copied = list(spool.glob('recording-*/*/00000001.mkv'))
+            if copied and not list(ram.glob('*/00000001.mkv')):
+                break
+            time.sleep(.1)
+        else:
+            self.fail('Closed recording segment did not move to disk')
+        self.assertTrue(list(ram.glob('*/00000000.mkv')))
+        self.assertGreater(copied[0].stat().st_size, 500)
+        self.project(self.call('toggle-record')['saved'])
+        _, replay = self.project(self.call('save-replay', seconds=60))
+        self.assertGreater(replay['duration'], 4)
+        self.assertTrue(self.call('status')['replay'])
+
     def test_shutdown_saves_an_active_ordinary_recording(self):
         self.call('toggle-record');time.sleep(1.1);self.assertEqual(self.call('shutdown'),'stopped');self.process.wait(timeout=20)
         paths=list(self.library.rglob('project.katman'));self.assertEqual(len(paths),1);self.project(paths[0]);self.assertEqual(self.process.returncode,0)
