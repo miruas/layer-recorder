@@ -21,12 +21,11 @@ flatpak remote-add --user --if-not-exists flathub \
   https://dl.flathub.org/repo/flathub.flatpakrepo
 ```
 
-For a release that provides a `.flatpak` asset, verify its published checksum.
-The filename below is illustrative; use the actual release asset:
+Download the bundle and SHA256SUMS from the [0.8.1 release](https://github.com/miruas/layer-recorder/releases/tag/v0.8.1) into one directory.
 
 ```sh
-sha256sum -c SHA256SUMS
-flatpak install --system ./io.github.miruas.Layer-VERSION-x86_64.flatpak
+sha256sum --check --ignore-missing SHA256SUMS
+flatpak install --system ./io.github.miruas.Layer-0.8.1-x86_64.flatpak
 flatpak run io.github.miruas.Layer
 ```
 
@@ -40,7 +39,7 @@ A user installation can be used for the editor and a supported portal capture
 path:
 
 ```sh
-flatpak install --user ./io.github.miruas.Layer-VERSION-x86_64.flatpak
+flatpak install --user ./io.github.miruas.Layer-0.8.1-x86_64.flatpak
 flatpak run io.github.miruas.Layer config init
 ```
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Vendor-neutral command planning; hardware support is checked, never assumed."""
+import os
 import functools
 import json
 import re
@@ -34,6 +35,35 @@ def render_device(config,inventory=None):
 def gsr_program(config):
     if config['gsr_binary']!='auto':return config['gsr_binary']
     return str(Path(__file__).resolve().parent.parent/'bin/gpu-screen-recorder')
+
+
+@functools.lru_cache(maxsize=1)
+def _system_kms_client():
+    # GSR 6.2.3 switched the KMS wire format from connector IDs to CRTC IDs.
+    # Use the packaged client alongside its broker, never a PATH lookup.
+    client = '/usr/bin/gpu-screen-recorder'
+    if not Path('/usr/bin/gsr-kms-server').is_file():
+        return None
+    try:
+        result = subprocess.run([client, '--version'], capture_output=True,
+                                text=True, timeout=2, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', result.stdout.strip())
+    if match and tuple(map(int, match.groups())) >= (6, 2, 3):
+        return client
+    return None
+
+
+def video_program(config, info, target):
+    from .configuration import static_capture_target
+    if (config['gsr_binary'] == 'auto' and info.get('display_server') == 'wayland'
+            and not static_capture_target(target) and not os.getenv('LAYER_FLATPAK')
+            and not Path('/.flatpak-info').exists()):
+        client = _system_kms_client()
+        if client:
+            return client
+    return gsr_program(config)
 
 
 def gsr_info(program='gpu-screen-recorder'):
@@ -84,7 +114,7 @@ def capture_command(display,config,direct,info,helper=None,inventory=None):
     if quality not in ('custom','medium','high','very_high','ultra'):
         raise ValueError('Unsupported capture quality.')
     rate=['-bm',mode,'-q',str(config['bitrate']) if quality=='custom' else quality]
-    command=[gsr_program(config),'-w',target,'-f',str(config['fps']),'-encoder',encoder,
+    command=[video_program(config,info,target),'-w',target,'-f',str(config['fps']),'-encoder',encoder,
         '-fallback-cpu-encoding','yes' if advanced.get('fallback_cpu_encoding',False) else 'no',
         '-k',codec,*rate,'-keyint',str(advanced.get('keyint',1)),
         '-c','segment','-ffmpeg-opts','segment_time=2;segment_format=matroska;segment_list={list};reset_timestamps=1;segment_format_options=cluster_time_limit=250:flush_packets=1',

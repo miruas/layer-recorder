@@ -68,15 +68,13 @@ Choose **Advanced editor** for individual track edits, splits or effects. **Quic
 
 ## Download and install
 
-For the portable 0.8 packaging path, use the [Flatpak build and installation guide](docs/FLATPAK.md). It bundles one Freedesktop runtime for Debian, Ubuntu, Fedora, openSUSE, Arch and other Flatpak-capable Linux distributions, rather than sharing distribution-specific Python/FFmpeg ABIs. Physical capture still follows GSR's driver and permission requirements. See the [portability audit](docs/PORTABILITY_AUDIT.md) for tested and pending coverage.
+[Download Layer 0.8.1](https://github.com/miruas/layer-recorder/releases/tag/v0.8.1) for x86_64 Linux. Choose the [Flatpak bundle](docs/FLATPAK.md) or the native **Arch / CachyOS** package. Both include the editor, capture helpers, GSR overlay and offline subtitle engine. See [GPU support](docs/GPU_SUPPORT.md) for driver requirements.
 
-The 0.8 portable preview is published separately from the latest stable 0.7 Arch/CachyOS package. See [all releases](https://github.com/miruas/layer-recorder/releases) and the validation limits before choosing a preview.
-
-
-[**Download the ready-to-install release**](https://github.com/miruas/layer-recorder/releases/latest) for **Arch / CachyOS x86_64**. One package supports NVIDIA, AMD and Intel, subject to GPU/driver capabilities. It includes compiled capture helpers, the patched GSR overlay and offline subtitle engine. No compilation is required for the package; install the required vendor drivers and system GSR KMS broker first.
+On Arch / CachyOS, install GPU Screen Recorder from your distribution first. Download the package and SHA256SUMS to the same directory, then run
 
 ```sh
-sudo pacman -U ./layer-recorder-0.7.0-1-x86_64.pkg.tar.zst
+sha256sum --check --ignore-missing SHA256SUMS
+sudo pacman -U ./layer-recorder-0.8.1-1-x86_64.pkg.tar.zst
 layer ui
 ```
 

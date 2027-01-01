@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.1
+
+- Open compatible recordings in Quick trim, scrub with a time preview and cut with I or O. Use Undo or switch to the advanced timeline for track edits.
+- Search large archives and load only the visible rows and nearby covers.
+- Bound ordinary recording memory when replay is off, update segment statistics incrementally and preserve independent PipeWire audio.
+- Harden segment file access and local sockets. Keep Layer replay independent of GSR replay.
+- Use the system video client for Wayland monitor capture with GSR 6.2.3+ and migrate versioned Hyprland shortcut paths during upgrades.
+
+## 0.8.0
 
 - Add validated advanced GSR capture controls, all source modifiers and exact native CLI passthrough alongside managed independent-source recording.
 - Add native Rust original-video quick export for eligible complete clips, with independent audio mixing and conservative render fallbacks for edits/cuts.

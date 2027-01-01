@@ -46,6 +46,13 @@ class Preferences(unittest.TestCase):
             with patch('katman.shortcuts.inventory',return_value=[binding]),patch('katman.shortcuts.subprocess.run') as run:
                 shortcuts.sync(cfg);run.assert_not_called()
 
+    def test_upgrade_recognizes_only_layer_release_launchers(self):
+        releases = Path.home()/'.local/share/layer-recorder/releases'
+        with patch('katman.common.APP', releases/'new'):
+            self.assertEqual(shortcuts.command('record'),str(releases.parent/'current/run.sh')+' record')
+            for launch,expected in [(releases/'old/run.sh',True),(releases/'../run.sh',False),(Path('/tmp/run.sh'),False)]:
+                self.assertEqual(shortcuts.owned({'dispatcher':'exec','arg':str(launch)+' record'}),expected)
+
     def test_gsr_keys_round_trip_and_settings_preserve_unknown_fields(self):
         for sequence in ('Alt+Z','Alt+F11','Ctrl+Alt+P','Meta+Shift+F9'):self.assertEqual(gsr.encode(gsr.decode(gsr.encode(sequence))),gsr.encode(sequence))
         with tempfile.TemporaryDirectory() as directory:

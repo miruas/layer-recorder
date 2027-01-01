@@ -7,6 +7,19 @@ from katman.configuration import profile,validate_config
 from katman.hardware import capture_command,render_device,devices
 
 class Profiles(unittest.TestCase):
+    def test_native_kms_uses_matching_client_only_for_monitor_video(self):
+        from katman.hardware import video_program, gsr_program
+        cfg=profile('auto')
+        info={'display_server':'wayland'}
+        with patch('katman.hardware._system_kms_client',return_value='/usr/bin/gpu-screen-recorder'), patch.dict('os.environ',{'LAYER_FLATPAK':''}), patch('katman.hardware.Path.exists',return_value=False):
+            self.assertEqual(video_program(cfg,info,'DP-3'),'/usr/bin/gpu-screen-recorder')
+            self.assertEqual(video_program(cfg,info,'portal'),gsr_program(cfg))
+            self.assertEqual(video_program(cfg,{},'DP-3'),gsr_program(cfg))
+            with patch.dict('os.environ',{'LAYER_FLATPAK':'1'}):
+                self.assertEqual(video_program(cfg,info,'DP-3'),gsr_program(cfg))
+            cfg['gsr_binary']='/custom/gsr'
+            self.assertEqual(video_program(cfg,info,'DP-3'),'/custom/gsr')
+
     def test_each_vendor_profile_validates(self):
         for vendor in ('auto','nvidia','amd','intel'):self.assertEqual(validate_config(profile(vendor))['gpu_vendor'],vendor)
     def test_invalid_config_does_not_silently_change_hardware(self):

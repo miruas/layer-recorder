@@ -21,7 +21,9 @@ def parse(sequence):
 
 def command(action):
     from .common import APP
-    return shlex.quote(str(APP/'run.sh'))+' '+action
+    root = Path.home()/'.local/share/layer-recorder'
+    launcher = root/'current/run.sh' if APP.parent == root/'releases' else APP/'run.sh'
+    return shlex.quote(str(launcher))+' '+action
 
 
 def inventory():
@@ -47,7 +49,23 @@ def action_commands(action):
 
 
 def owned(binding):
-    return any(bound_command(binding) in action_commands(action) for action in ACTIONS)
+    cmd = bound_command(binding)
+    if not cmd:
+        return False
+    if any(cmd in action_commands(action) for action in ACTIONS):
+        return True
+    # Earlier installations registered the resolved, versioned path.
+    try:
+        args = shlex.split(cmd)
+    except ValueError:
+        return False
+    if len(args) != 2 or args[1] not in ACTIONS:
+        return False
+    launcher = Path(args[0])
+    releases = Path.home()/'.local/share/layer-recorder/releases'
+    return (launcher.name == 'run.sh' and launcher.parent.parent == releases
+            and launcher.parent.name not in ('.', '..')
+            and cmd == shlex.quote(str(launcher))+' '+args[1])
 def signature(binding):return int(binding.get('modmask',0)),str(binding.get('key','')).upper()
 def chord(pair):return ' '.join(name for name,value in MODS.items() if pair[0]&value)+', '+pair[1]
 

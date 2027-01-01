@@ -1,6 +1,6 @@
 # Installation
 
-For Linux distributions beyond Arch/CachyOS, use the [portable Flatpak build/install path](FLATPAK.md). The native package instructions below also document the published 0.7 release. The 0.8 source tree uses a Rust GUI and no Qt runtime.
+For Linux distributions beyond Arch/CachyOS, use the [portable Flatpak build/install path](FLATPAK.md). On Wayland with system GSR 6.2.3 or newer, automatic monitor capture uses the system video client to match the KMS broker. Independent audio stays on the Layer fork.
 
 ## Supported environment
 
@@ -10,13 +10,13 @@ Use Python 3.12 or newer. Current capture/helper builds target FFmpeg 8.1 or new
 
 ## Ready-to-install Arch / CachyOS package
 
-Download the `.pkg.tar.zst` and matching SHA256SUMS from [Releases](https://github.com/miruas/layer-recorder/releases). Version 0.7.0 targets **x86_64 Arch/CachyOS**, with one package for NVIDIA, AMD and Intel. It is not an AppImage or a package for every Linux distribution.
+Download the `.pkg.tar.zst` and matching SHA256SUMS from [Releases](https://github.com/miruas/layer-recorder/releases). Version 0.8.1 targets **x86_64 Arch/CachyOS**, with one package for NVIDIA, AMD and Intel. It is not an AppImage or a package for every Linux distribution.
 
 Keep the system fully updated; partial upgrades are unsupported. Install GPU Screen Recorder through your distribution/AUR workflow first: Layer uses its compatible, system-managed KMS broker for privileged display capture. Install the appropriate vendor drivers from [GPU support](GPU_SUPPORT.md). Then:
 
 ```sh
-sha256sum --check --ignore-missing layer-recorder-0.7.0-SHA256SUMS
-sudo pacman -U ./layer-recorder-0.7.0-1-x86_64.pkg.tar.zst
+sha256sum --check --ignore-missing SHA256SUMS
+sudo pacman -U ./layer-recorder-0.8.1-1-x86_64.pkg.tar.zst
 layer doctor
 layer ui
 ```

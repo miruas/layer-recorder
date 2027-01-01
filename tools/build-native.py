@@ -9,6 +9,26 @@ ROOT=Path(__file__).resolve().parent.parent
 def run(*args,cwd=None,env=None):subprocess.run([str(a) for a in args],cwd=cwd,env=env,check=True)
 
 
+def upgrade_editor_patch(source, patch):
+    """Update the released 0.8.0 patch without resetting the user's checkout."""
+    previous = subprocess.run(
+        ["git", "show", "v0.8.0:patches/concat-layer.patch"], cwd=ROOT, capture_output=True)
+    if hashlib.sha256(previous.stdout).hexdigest() != "7d9253492e292a0598fc0e63c9559f5f45be7589320c49c6f670e53949bcd248":
+        raise SystemExit("Cannot verify the old editor patch. Preserve local edits and prepare a fresh Concat checkout.")
+    # Build the transition in a private index. Git applies it atomically and
+    # leaves conflicting local changes and the real index untouched.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp)/"index"))
+        def patched_tree(data):
+            run("git", "read-tree", "HEAD", cwd=source, env=env)
+            subprocess.run(["git", "apply", "--cached", "-"], input=data, check=True, cwd=source, env=env)
+            return subprocess.check_output(["git", "write-tree"], cwd=source, env=env, text=True).strip()
+        old, new = patched_tree(previous.stdout), patched_tree(patch.read_bytes())
+        delta = subprocess.check_output(["git", "diff", "--binary", "--no-ext-diff", old, new], cwd=source)
+        subprocess.run(["git", "apply", "-"], input=delta, check=True, cwd=source)
+    run("git", "apply", "--reverse", "--check", patch, cwd=source)
+
+
 def layer_editor(prepare_only):
     spec = json.loads((ROOT / "packaging/native-lock.json").read_text())["concat"]
     patch = ROOT / spec["patch"]
@@ -28,8 +48,12 @@ def layer_editor(prepare_only):
     applied = subprocess.run(["git", "apply", "--reverse", "--check", patch], cwd=source,
                              capture_output=True).returncode == 0
     if not applied:
-        run("git", "apply", "--check", patch, cwd=source)
-        run("git", "apply", patch, cwd=source)
+        if subprocess.run(["git", "apply", "--check", patch], cwd=source, capture_output=True).returncode == 0:
+            run("git", "apply", patch, cwd=source)
+        elif (source / ".git").exists():
+            upgrade_editor_patch(source, patch)
+        else:
+            raise SystemExit(f"The editor snapshot does not match the Layer patch: {source}")
     if prepare_only:
         print(f"Verified Layer editor source: {source}")
         return
@@ -37,19 +61,20 @@ def layer_editor(prepare_only):
     if profile not in ("quick", "app"):
         raise SystemExit("LAYER_EDITOR_PROFILE must be quick or app.")
     workspace = source / "src"
-    environment = os.environ.copy()
-    if environment.get("LAYER_EDITOR_REMAP") == "1":
-        cargo_home = Path(environment.get("CARGO_HOME", Path.home() / ".cargo"))
-        flags = [f"--remap-path-prefix={source}=/concat", f"--remap-path-prefix={cargo_home}=/cargo"]
-        environment["RUSTFLAGS"] = " ".join([environment.get("RUSTFLAGS", ""), *flags]).strip()
-        map_source = f"-ffile-prefix-map={source}=/concat"
-        for key in ("CFLAGS", "CXXFLAGS"):
-            environment[key] = " ".join([environment.get(key, ""), map_source]).strip()
-    run("cargo", "build", "--locked", "--profile", profile, "-p", "concat", "--bin", "concat",
-        cwd=workspace, env=environment)
     target = Path(os.environ.get("CARGO_TARGET_DIR", workspace / "target"))
     if not target.is_absolute():
         target = workspace / target
+    environment = os.environ.copy()
+    if environment.get("LAYER_EDITOR_REMAP") == "1":
+        cargo_home = Path(environment.get("CARGO_HOME", Path.home() / ".cargo"))
+        flags = [f"--remap-path-prefix={source}=/concat", f"--remap-path-prefix={cargo_home}=/cargo",
+                 f"--remap-path-prefix={target}=/target"]
+        environment["RUSTFLAGS"] = " ".join([environment.get("RUSTFLAGS", ""), *flags]).strip()
+        map_source = f"-ffile-prefix-map={source}=/concat"
+        for key in ("CFLAGS", "CXXFLAGS"):
+            environment[key] = " ".join([environment.get(key, ""), map_source, f"-ffile-prefix-map={target}=/target"]).strip()
+    run("cargo", "build", "--locked", "--profile", profile, "-p", "concat", "--bin", "concat",
+        cwd=workspace, env=environment)
     binary = target / profile / "concat"
     bin_dir = Path(os.environ.get("LAYER_EDITOR_BIN_DIR", ROOT / "bin"))
     bin_dir.mkdir(exist_ok=True)
@@ -77,7 +102,13 @@ def main():
         env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(rustflags)
         run('cargo','build','--locked','--release','--manifest-path',crate/'Cargo.toml',cwd=crate,env=env)
         target = crate / Path(env.get('CARGO_TARGET_DIR', 'target'))
-        (ROOT/'bin').mkdir(exist_ok=True);shutil.copy2(target/'release'/binary,ROOT/'bin'/binary);return
+        destination = ROOT/'bin'
+        destination.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination) as stage:
+            staged = Path(stage)/binary
+            shutil.copy2(target/'release'/binary, staged)
+            staged.replace(destination/binary)
+        return
     required=['git']+([] if args.prepare_only else ['cmake'] if args.component=='whisper' else ['meson','ninja'])
     missing=[tool for tool in required if not shutil.which(tool)]
     if missing:parser.error('Missing build tools: '+', '.join(missing))
