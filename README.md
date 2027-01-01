@@ -8,7 +8,7 @@ There’s one catch. Layer can only separate the streams it gets from PipeWire. 
 
 ## Installation
 
-Download the [latest release](https://github.com/miruas/layer-recorder/releases/latest). There’s an [Arch / CachyOS package](docs/INSTALLATION.md) and a [Flatpak bundle](docs/FLATPAK.md), both for x86_64 Linux. You can also [build from source](docs/BUILDING.md).
+Download the [latest release](https://github.com/miruas/layer-recorder/releases/latest). There’s a [package for Arch Linux and Arch-based distributions](docs/INSTALLATION.md) and a [Flatpak bundle](docs/FLATPAK.md), both for x86_64 Linux. You can also [build from source](docs/BUILDING.md).
 
 Open Layer from the application menu. On a native install, `layer ui` opens the archive and `layer status` shows what the recorder is capturing.
 
