@@ -9,6 +9,12 @@ from katman.configuration import profile
 class NativeCore(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='layer-core-qa-');self.root=Path(self.tmp.name);tools=self.root/'tools';tools.mkdir();runtime=self.root/'run';runtime.mkdir(mode=0o700)
+        # Keep the control socket under Linux's 108-byte sun_path limit even
+        # when the disk under test has a very long mount path.
+        self.short_runtime = None
+        if len(os.fsencode(runtime / 'katman/control.sock')) >= 108:
+            self.short_runtime = tempfile.TemporaryDirectory(dir='/tmp', prefix='layer-test-')
+            runtime = Path(self.short_runtime.name)
         self.endpoint=runtime/'katman/control.sock';self.library=self.root/'recordings'
         (tools/'pw-dump').write_text('#!/bin/sh\nprintf "[]\\n"\nexec sleep 120\n');(tools/'pw-dump').chmod(0o755)
         gsr=tools/'synthetic-gsr';gsr.write_text('''#!/usr/bin/python3
@@ -42,6 +48,8 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
         try:self.process.wait(timeout=20)
         except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
         self.log.close();self.tmp.cleanup()
+        if self.short_runtime is not None:
+            self.short_runtime.cleanup()
     request_timeout = 20
     def raw(self,message):
         with socket.socket(socket.AF_UNIX) as s:
