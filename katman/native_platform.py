@@ -5,6 +5,7 @@ from .common import APP,settings
 from .hardware import gsr_program,gsr_info,capture_command
 from .platform_capture import displays,hyprland_available,desktop_integrations
 from .identity import focused_application
+from .configuration import apply_profile
 
 def main():
     watcher=None
@@ -17,7 +18,10 @@ def main():
                 request=json.loads(raw);op=request['op']
                 if op=='settings':data=settings()
                 elif op in ('plan','plan-record'):
-                    cfg=settings('record' if op=='plan-record' else 'replay');program=gsr_program(cfg);info=gsr_info(program)
+                    cfg=settings('record' if op=='plan-record' else 'replay')
+                    if cfg.get('application_profiles'):
+                        cfg=apply_profile(cfg,focused_application())
+                    program=gsr_program(cfg);info=gsr_info(program)
                     if info.get('layer_audio_node_selector')!='yes':raise RuntimeError('This capture engine needs the Layer GSR fork with independent audio-node support. Rebuild gpu-screen-recorder with tools/build-native.py.')
                     if info.get('layer_segment_muxer')=='no':raise RuntimeError('The GSR build lacks the FFmpeg segment muxer required for Layer replay. Rebuild the complete Layer package.')
                     items=displays(program,cfg['capture_targets'],include_capture_mode=True);direct={m['name'] for m in items}

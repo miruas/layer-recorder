@@ -13,6 +13,7 @@ The default file is `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. `LAYER
 | `export_layout` | `flat` | Same choices, applied independently to exports using the recording date. |
 | `group_by_app` | `true` | Include application groups in the archive filter. |
 | `cover_frame` | `first` | Use `first` or `last` for small JPEG previews. |
+| `application_profiles` | `{}` | Optional per-application overrides for FPS and video bitrate. |
 | `fps` | `60` | Capture FPS, integer 1–240. High rates need suitable hardware. |
 | `bitrate` | `18000` | Video bitrate per display in kbps, 1000–200000. Multiple screens add their bitrates. |
 | `buffer` | `300` | RAM ring length in seconds, 2–86400. |
@@ -205,3 +206,18 @@ cache behavior and measurement limits.
 Use Preferences → Advanced GSR capture options or the validated `capture_advanced` object. Saved overrides apply at the next capture session, preserving the current RAM replay buffer. See [GSR CLI compatibility](GSR_CLI.md) for every flag, source modifier and managed exception. `layer gsr-native -- ...` forwards arguments directly to the selected native recorder for unrestricted upstream workflows outside the independent-source session.
 
 See [Quick export](FAST_EXPORT.md) for original-video packet copying and codec-specific render speed controls.
+
+## Application capture profiles
+
+Run `layer app-name` to check the name reported by your desktop. Add a key like this to the settings object and run `layer config validate`.
+
+```json
+{
+  "application_profiles": {
+    "Discord": {"fps": 30, "bitrate": 7000},
+    "Firefox": {"fps": 30}
+  }
+}
+```
+
+Names match without regard to case. A bitrate selects constant bitrate in kbps. Other settings come from the current capture configuration, including GSR preferences. Layer checks focus only when starting a new capture engine session. A recording that joins an active replay shares its existing encoder. Switching windows during capture leaves the encoder running with the same settings. On desktops without application identification, Layer uses `Desktop`.

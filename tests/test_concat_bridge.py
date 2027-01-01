@@ -32,6 +32,14 @@ class ConcatBridge(unittest.TestCase):
         patch.dict(os.environ, {"XDG_DATA_HOME": str(root / "data")}).start()
         self.probe = patch("katman.concat_bridge.probe", side_effect=self.probe_media).start()
 
+    def test_markers_on_saved_timeline(self):
+        self.project["markers"] = [-1, 0, 2.5, 10, "invalid"]
+        self.path.write_text(json.dumps(self.project))
+        document = json.loads((prepare(self.path) / "project.concat").read_text())
+        marks = document["sequences"]["tl1"]["markers"]
+        self.assertEqual([m["at"] for m in marks], [0, int(2.5 * TICKS_PER_SECOND)])
+        self.assertEqual(marks[-1]["id"], "mr" + str(document["mint"]["0"]))
+
     @staticmethod
     def probe_media(path):
         if path.name == "screen.mkv":

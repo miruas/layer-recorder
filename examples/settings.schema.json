@@ -4,6 +4,17 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "application_profiles": {
+      "type": "object", "default": {}, "maxProperties": 256,
+      "propertyNames": {"minLength": 1, "maxLength": 80},
+      "additionalProperties": {
+        "type": "object", "minProperties": 1, "additionalProperties": false,
+        "properties": {
+          "fps": {"type": "integer", "minimum": 1, "maximum": 240},
+          "bitrate": {"type": "integer", "minimum": 1000, "maximum": 200000}
+        }
+      }
+    },
     "library": {
       "type": "string",
       "default": "~/Videos/Layer"

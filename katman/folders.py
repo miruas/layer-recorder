@@ -11,6 +11,7 @@ from .common import atomic_json, load_project
 from .configuration import LAYOUTS, load_settings, validate_config
 
 LAYOUT_NAMES = ("One folder", "By app", "By date", "App / date")
+SORTS = ("Newest", "Oldest", "Application", "Longest", "Largest", "Name")
 UNFILED = "No folder"
 
 
@@ -70,7 +71,10 @@ def read_index(settings_file):
     index = json.loads(path.read_text()) if path.exists() else {"folders": [], "items": {}}
     if (not isinstance(index, dict) or not isinstance(index.get("folders"), list)
             or not all(isinstance(x, str) for x in index["folders"])
-            or not isinstance(index.get("items"), dict)):
+            or not isinstance(index.get("items"), dict)
+            or index.get("sort", "Newest") not in SORTS
+            or not isinstance(index.get("metadata", {}), dict)
+            or not all(isinstance(meta, dict) for meta in index.get("metadata", {}).values())):
         raise ValueError("Invalid Layer folder index.")
     return path, index
 
@@ -84,7 +88,7 @@ def update_setting(file, key, value):
 
 def organize(settings_file, command):
     key, value, target = json.loads(command)
-    targets = target if key == "assign" and isinstance(target, list) else [target]
+    targets = target if key in ("assign", "archive") and isinstance(target, list) else [target]
     if not targets or not all(isinstance(v, str) for v in (key, value, *targets)):
         raise ValueError("Invalid folder operation.")
     options = {"recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
@@ -96,6 +100,11 @@ def organize(settings_file, command):
     path, index = read_index(settings_file)
     folders, items = index["folders"], index["items"]
     value = value.strip()
+    if key == "child":
+        if target not in folders or not value or "/" in value:
+            raise ValueError("Select a virtual folder and give its subfolder a name.")
+        value = target + " / " + value
+        key = "create"
     if key in ("create", "rename"):
         if key == "rename" and target not in folders:
             raise ValueError("Unknown virtual folder.")
@@ -106,12 +115,20 @@ def organize(settings_file, command):
         if key == "create":
             folders.append(value)
         else:
-            folders[folders.index(target)] = value
-            index["items"] = {ref: value if name == target else name for ref, name in items.items()}
+            changed = {f: value + f[len(target):] for f in folders
+                       if f == target or f.startswith(target + " / ")}
+            renamed = [changed.get(f, f) for f in folders]
+            if len(set(f.casefold() for f in renamed)) != len(renamed) or any(len(f) > 64 for f in renamed):
+                raise ValueError("Rename would duplicate a folder or make a subfolder name too long.")
+            index["folders"] = renamed
+            index["items"] = {ref: changed.get(name, name) for ref, name in items.items()}
     elif key == "remove" and value in folders:
         folders.remove(value)
         index["items"] = {ref: name for ref, name in items.items() if name != value}
-    elif key == "assign" and value in [UNFILED, *folders]:
+    elif key == "sort" and value in SORTS:
+        index["sort"] = value
+    elif ((key == "assign" and value in [UNFILED, *folders])
+          or key in ("title", "notes", "favorite") or (key == "archive" and value in ("trash", "restore"))):
         library = Path(load_settings(settings_file)["library"]).expanduser().resolve()
         # Validate the entire batch before committing a single index replacement.
         for item in dict.fromkeys(targets):
@@ -120,7 +137,17 @@ def organize(settings_file, command):
                 raise ValueError("Choose a project from the current library.")
             _, data = load_project(project)
             ref = reference(project, data)
-            if value == UNFILED:
+            if key != "assign":
+                meta = index.setdefault("metadata", {}).setdefault(ref, {})
+                if key == "archive":
+                    meta["trashed"] = value == "trash"
+                elif key == "favorite":
+                    meta["favorite"] = not meta.get("favorite", False)
+                else:
+                    if len(value) > (128 if key == "title" else 1024) or any(ord(c) < 32 for c in value):
+                        raise ValueError("Shorten the entry and remove control characters.")
+                    meta[key] = value
+            elif value == UNFILED:
                 items.pop(ref, None)
             else:
                 items[ref] = value

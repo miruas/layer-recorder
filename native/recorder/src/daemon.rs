@@ -228,6 +228,7 @@ fn handle(r: &mut Recorder, m: &Value) -> Result<Value> {
         Some("reload-settings") => r.reload(),
         Some("toggle-record") => r.toggle_record(),
         Some("toggle-replay") => r.toggle_replay(),
+        Some("mark") => r.mark(),
         Some("save-replay") => r.save_replay(
             m["seconds"]
                 .as_u64()

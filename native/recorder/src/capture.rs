@@ -25,6 +25,26 @@ fn segment_stalled(elapsed: f64, last_new_segment_at: f64) -> bool {
 }
 type DiskBatch = thread::JoinHandle<Vec<(PathBuf, Result<crate::track::WrittenSegment>)>>;
 
+fn marker_offsets(markers: &[f64], spans: &[(f64, f64)]) -> Vec<f64> {
+    let mut elapsed = 0.;
+    let mut result = Vec::new();
+    for &(start, end) in spans {
+        let first = markers.partition_point(|&m| m < start);
+        for &marker in markers[first..].iter().take_while(|&&m| m < end) {
+            result.push(elapsed + (marker - start));
+        }
+        elapsed += end - start;
+    }
+    result
+}
+
+#[test]
+fn markers_exclude_pauses_and_clip_to_replay() {
+    let marks = [1., 2., 4., 5., 7., 8.];
+    assert_eq!(marker_offsets(&marks, &[(2., 4.), (6., 8.)]), vec![0., 3.]);
+    assert_eq!(marker_offsets(&marks, &[(4., 7.)]), vec![0., 1.]);
+}
+
 pub struct Recorder {
     disk_batch: Option<DiskBatch>,
     pub running: bool,
@@ -42,6 +62,7 @@ pub struct Recorder {
     retired: Vec<(PathBuf, f64)>,
     last_pressure_check: f64,
     replay_floor: f64,
+    markers: Vec<f64>,
     low_disk: bool,
     cache: PathBuf,
     platform: Platform,
@@ -88,6 +109,7 @@ impl Recorder {
             retired: Vec::new(),
             last_pressure_check: 0.,
             replay_floor: 0.,
+            markers: Vec::new(),
             low_disk: false,
             cache,
             platform,
@@ -179,6 +201,7 @@ impl Recorder {
         self.last_video_poll = now();
         self.root = Some(buffer_storage::create()?);
         self.replay_floor = 0.;
+        self.markers.clear();
         self.low_disk = false;
         self.origin = now();
         let result = (|| -> Result<()> {
@@ -764,6 +787,25 @@ impl Recorder {
         status["preserved_project"] = json!(saved);
         Ok(status)
     }
+    pub fn mark(&mut self) -> Result<Value> {
+        if !self.running || !(self.replay || self.record_start.is_some()) {
+            bail!("Start recording or replay before adding a marker.");
+        }
+        if self.record_start.is_some() && self.recording_timeline.paused() {
+            bail!("Resume recording before adding a marker.");
+        }
+        let elapsed = now() - self.origin;
+        let floor = (elapsed - self.buffer_limit).max(self.replay_floor);
+        let oldest = self.record_start.map_or(floor, |start| start.min(floor));
+        let expired = self.markers.partition_point(|&m| m < oldest);
+        self.markers.drain(..expired);
+        if self.markers.len() >= 10000 {
+            bail!("Too many markers in this session.");
+        }
+        self.markers.push(elapsed);
+        Ok(json!({"marked": true}))
+    }
+
     pub fn save_replay(&mut self, seconds: u64) -> Result<Value> {
         if seconds == 0 || seconds as f64 > self.buffer_limit {
             bail!("Replay duration must fit inside the configured RAM buffer.");
@@ -940,6 +982,14 @@ impl Recorder {
             project["source_duration"] = json!(end-start);
             project["recorded_duration"] = json!(duration);
             project["pause_mode"] = json!("non-destructive-timeline");
+        }
+        if !self.markers.is_empty() {
+            let spans = if kind == "recording" {
+                self.recording_timeline.spans(start, end)
+            } else {
+                vec![(start, end)]
+            };
+            project["markers"] = json!(marker_offsets(&self.markers, &spans));
         }
         let path = folder.join("project.katman");
         if !project["sources"]

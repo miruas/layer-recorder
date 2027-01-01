@@ -229,6 +229,17 @@ def project_files(path, project):
         "showing": "tl1", "tabs": ["tl1"]}, "media": media, "lanes": lanes, "items": items,
         "sequences": {"tl1": {"name": name, "frame": frame}},
     }
+    markers = project.get("markers", [])
+    if isinstance(markers, list) and markers:
+        duration = float(project.get("recorded_duration") or project["duration"])
+        entries = []
+        for instant in markers[:10000]:
+            if type(instant) in (int, float) and 0 <= instant < duration:
+                counter += 1
+                entries.append({"id": f"mr{counter}", "at": ticks(instant),
+                                "name": f"Marker {len(entries) + 1}"})
+        document["sequences"]["tl1"]["markers"] = entries
+        document["mint"]["0"] = counter
     return manifest, document
 
 

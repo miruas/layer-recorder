@@ -1223,10 +1223,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..901349e
+index 0000000..8c505bd
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,618 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1316,6 +1316,7 @@ index 0000000..901349e
 +    };
 +    app.set_layer_mode(true);
 +    connect_covers(app);
++    connect_preview(app);
 +    let weak = app.as_weak();
 +    app.on_layer_filter(move |query| {
 +        if let Some(app) = weak.upgrade() {
@@ -1390,12 +1391,17 @@ index 0000000..901349e
 +    });
 +    let weak = app.as_weak();
 +    app.on_layer_organize(move |key, value, path| {
-+        if key == "batch" {
++        if key == "batch" || key == "archive-batch" || key == "export-batch" {
 +            let Some(app) = weak.upgrade() else { return };
 +            let paths = app.get_layer_recordings().iter()
 +                .filter(|row| row.marked).map(|row| row.path.to_string()).collect::<Vec<_>>();
 +            if paths.is_empty() { return; }
-+            let args = serde_json::json!(["assign", value.as_str(), paths]);
++            if key == "export-batch" {
++                let payload = serde_json::json!(paths).to_string();
++                dispatch("queue", Some(payload.into()), publish_library);
++                return;
++            }
++            let args = serde_json::json!([if key == "batch" { "assign" } else { "archive" }, value.as_str(), paths]);
 +            dispatch("organize", Some(PathBuf::from(args.to_string())), publish_library);
 +            return;
 +        }
@@ -1477,6 +1483,32 @@ index 0000000..901349e
 +    } else {
 +        refresh();
 +    }
++}
++
++// One in-flight sample. No work and no queued frames between hover requests.
++fn connect_preview(app: &App) {
++    let weak = app.as_weak();
++    let (sender, receiver) = mpsc::sync_channel::<(u64, String, i32)>(0);
++    app.on_layer_sample(move |path, step| {
++        let _ = sender.try_send((LIBRARY_GENERATION.get(), path.to_string(), step));
++    });
++    std::thread::spawn(move || {
++        while let Ok((generation, path, step)) = receiver.recv() {
++            let Some(root) = std::env::var_os("LAYER_STUDIO_ROOT") else { continue };
++            let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
++            let Ok(frame) = Command::new(python).current_dir(root)
++                .args(["-m", "katman.studio_service", "sample", &path, &step.to_string()])
++                .output() else { continue };
++            if !frame.status.success() || frame.stdout.len() != 160*90*3 { continue; }
++            let _ = weak.upgrade_in_event_loop(move |app| {
++                if generation == LIBRARY_GENERATION.get() && app.get_on_start() {
++                    let pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&frame.stdout, 160, 90);
++                    app.set_layer_sample_path(path.into());
++                    app.set_layer_sample_image(Image::from_rgb8(pixels));
++                }
++            });
++        }
++    });
 +}
 +
 +fn connect_covers(app: &App) {
@@ -1573,6 +1605,8 @@ index 0000000..901349e
 +    exports: String,
 +    storage: String,
 +    recovery: String,
++    exporting: String,
++    sort_index: i32,
 +    layouts: Vec<i32>,
 +    groups: Vec<String>,
 +    collections: Vec<String>,
@@ -1587,6 +1621,9 @@ index 0000000..901349e
 +    created: String,
 +    application: String,
 +    collection: i32,
++    favorite: bool,
++    trashed: bool,
++    notes: String,
 +}
 +
 +fn refresh() {
@@ -1609,7 +1646,9 @@ index 0000000..901349e
 +        app.set_layer_query("".into());
 +    }
 +    app.set_layer_folder(library.folder.into());
++    app.set_layer_sort_index(library.sort_index);
 +    app.set_layer_storage(library.storage.into());
++    app.set_layer_exporting(library.exporting.into());
 +    app.set_layer_recovery(library.recovery.into());
 +    app.set_layer_exports(library.exports.into());
 +    app.set_layer_layouts(ModelRc::new(VecModel::from(library.layouts)));
@@ -1630,6 +1669,9 @@ index 0000000..901349e
 +            details: row.details.into(),
 +            application: row.application.into(),
 +            collection: row.collection,
++            favorite: row.favorite,
++            trashed: row.trashed,
++            notes: row.notes.into(),
 +            created: recording_date(&row.created).into(),
 +            ..Default::default()
 +        })
@@ -1647,20 +1689,24 @@ index 0000000..901349e
 +    let all = app.get_layer_library();
 +    let terms: Vec<_> = app.get_layer_query().split_whitespace().map(str::to_lowercase).collect();
 +    let group = app.get_layer_selection().to_string();
-+    let custom = app.get_layer_collections().iter().position(|name| format!("Folder / {name}") == group);
-+    if terms.is_empty() && group == "All recordings" {
-+        app.set_layer_recordings(all);
-+    } else {
-+        app.set_layer_recordings(ModelRc::new(slint::FilterModel::new(all, move |row| {
-+            if let Some(index) = custom {
-+                if row.collection != index as i32 { return false; }
-+            } else if group != "All recordings" && group != format!("App / {}", row.application) {
-+                return false;
-+            }
-+            let name = format!("{} {}", row.name, row.application).to_lowercase();
-+            terms.iter().all(|term| name.contains(term) || row.created.contains(term))
-+        })));
-+    }
++    let custom = group.strip_prefix("Folder / ").map(|folder| {
++        let prefix = format!("{folder} / ");
++        app.get_layer_collections().iter().map(|name| name == folder || name.starts_with(&prefix)).collect::<Vec<_>>()
++    });
++    app.set_layer_sample_path("".into());
++    app.set_layer_recordings(ModelRc::new(slint::FilterModel::new(all, move |row| {
++        if row.trashed != (group == "Trash") { return false; }
++        if let Some(inside) = &custom {
++            if !inside.get(row.collection as usize).copied().unwrap_or(false) { return false; }
++        } else if group == "Favorites" {
++            if !row.favorite { return false; }
++        } else if group != "All recordings" && group != "Trash" && group != format!("App / {}", row.application) {
++            return false;
++        }
++        if terms.is_empty() { return true; }
++        let name = format!("{} {} {}", row.name, row.application, row.notes).to_lowercase();
++        terms.iter().all(|term| name.contains(term) || row.created.contains(term))
++    })));
 +}
 +
 +pub fn open_dropped_project(paths: &[PathBuf]) -> bool {
@@ -1780,7 +1826,7 @@ index 0000000..901349e
 +        .current_dir(root)
 +        .args(["-m", "katman.studio_service", operation]);
 +    // A selection can exceed the OS argument size limit. Send one atomic request.
-+    let output = if operation == "organize" {
++    let output = if operation == "organize" || operation == "queue" {
 +        let payload = paths.into_iter().next().ok_or("Missing folder action")?;
 +        let mut child = command.stdin(std::process::Stdio::piped())
 +            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
@@ -2044,7 +2090,7 @@ index 65209bd..9a77ad7 100644
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..6120ee1 100644
+index 0276ce8..ed0d814 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -2072,7 +2118,7 @@ index 0276ce8..6120ee1 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +198,45 @@ export {
+@@ -193,7 +198,50 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -2090,8 +2136,13 @@ index 0276ce8..6120ee1 100644
 +    callback layer-filter(string);
 +    in property <string> layer-folder;
 +    in property <string> layer-exports;
++    in property <int> layer-sort-index;
++    in property <string> layer-sample-path;
++    in property <image> layer-sample-image;
++    callback layer-sample(string, int);
 +    in property <string> layer-storage;
 +    in property <string> layer-recovery;
++    in property <string> layer-exporting;
 +    callback layer-pick-spool();
 +    callback layer-storage-action(string);
 +    in property <[int]> layer-layouts;
@@ -2119,7 +2170,7 @@ index 0276ce8..6120ee1 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +275,7 @@ export component App inherits Window {
+@@ -232,6 +280,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -2127,7 +2178,7 @@ index 0276ce8..6120ee1 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +425,7 @@ export component App inherits Window {
+@@ -381,6 +430,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -2135,7 +2186,7 @@ index 0276ce8..6120ee1 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +734,13 @@ export component App inherits Window {
+@@ -689,6 +739,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -2149,7 +2200,7 @@ index 0276ce8..6120ee1 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +768,11 @@ export component App inherits Window {
+@@ -716,6 +773,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -2161,7 +2212,7 @@ index 0276ce8..6120ee1 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +806,38 @@ export component App inherits Window {
+@@ -749,7 +811,43 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -2173,8 +2224,13 @@ index 0276ce8..6120ee1 100644
 +                filter(text) => { root.layer-filter(text); }
 +                folder: root.layer-folder;
 +                exports: root.layer-exports;
++                sort-index: root.layer-sort-index;
++                sample-path: root.layer-sample-path;
++                sample-image: root.layer-sample-image;
++                sample(path, step) => { root.layer-sample(path, step); }
 +                storage: root.layer-storage;
 +                recovery: root.layer-recovery;
++                exporting: root.layer-exporting;
 +                pick-spool => { root.layer-pick-spool(); }
 +                storage-action(action) => { root.layer-storage-action(action); }
 +                layouts: root.layer-layouts;
@@ -2201,7 +2257,7 @@ index 0276ce8..6120ee1 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +864,12 @@ export component App inherits Window {
+@@ -776,7 +874,12 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
@@ -2215,7 +2271,7 @@ index 0276ce8..6120ee1 100644
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +1017,8 @@ export component App inherits Window {
+@@ -924,6 +1027,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -2225,7 +2281,7 @@ index 0276ce8..6120ee1 100644
          playhead: Editor.playhead;
          duration-seconds: Editor.duration-seconds;
 diff --git a/src/crates/concat/ui/dialogs/export.slint b/src/crates/concat/ui/dialogs/export.slint
-index 3581419..97a1e10 100644
+index 3581419..bde21fe 100644
 --- a/src/crates/concat/ui/dialogs/export.slint
 +++ b/src/crates/concat/ui/dialogs/export.slint
 @@ -26,6 +26,7 @@ import { Fmt } from "../util.slint";
@@ -2236,7 +2292,52 @@ index 3581419..97a1e10 100644
      open: bool,
      /// the file name, without folder or extension
      name: string,
-@@ -576,6 +577,8 @@ component Measure inherits HorizontalLayout {
+@@ -292,6 +293,9 @@ component DestinationSection inherits DialogSection {
+ }
+ 
+ component OutputSection inherits DialogSection {
++    in property <float> seconds;
++    private property <float> target-mb: 25;
++    private property <float> budget: root.target-mb * 7.6 / max(1, root.seconds) - 0.192;
+     in property <ExportData> data;
+ 
+     callback rate-changed(index: int);
+@@ -405,6 +409,34 @@ component OutputSection inherits DialogSection {
+         }
+     }
+ 
++    if root.data.rate-controlled && !root.data.smart-copy: DialogRow {
++        label: "Target size";
++        HorizontalLayout {
++            alignment: end;
++            spacing: 6px;
++            NumberField {
++                width: 104px;
++                value: root.target-mb;
++                minimum: 1;
++                maximum: 50000;
++                step: 1;
++                precision: 0;
++                unit: "MB";
++                changed(value) => { root.target-mb = value; }
++            }
++            Button {
++                label: "Apply";
++                enabled: root.budget >= 0.5;
++                clicked => { root.bitrate-changed(min(400, root.budget)); }
++            }
++        }
++    }
++    if root.data.rate-controlled && !root.data.smart-copy: Text {
++        text: root.budget < 0.5 ? "Choose a larger size or trim the clip." : "Estimated size. Includes audio and 5% headroom.";
++        color: Theme.fg-muted;
++        wrap: word-wrap;
++    }
++
+     // HDR is ten bits always, so the switch is for SDR alone.
+     // The alpha codecs have their depth set: ProRes 4444 is ten bits,
+     // VP9 with alpha eight.
+@@ -576,6 +608,8 @@ component Measure inherits HorizontalLayout {
  }
  
  export component ExportDialog inherits Rectangle {
@@ -2245,7 +2346,31 @@ index 3581419..97a1e10 100644
      in property <ExportData> data;
      /// How far the system's bars reach into the window (its
      /// safe-area-insets; zero on a desk). The sheet's panel runs behind
-@@ -835,13 +838,26 @@ export component ExportDialog inherits Rectangle {
+@@ -728,6 +762,7 @@ export component ExportDialog inherits Rectangle {
+                             browse => { root.browse(); }
+                         }
+                         if !root.running: OutputSection {
++                                seconds: root.duration-seconds;
+                             data: root.data;
+                             bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                             rate-changed(index) => { root.rate-changed(index); }
+@@ -766,6 +801,7 @@ export component ExportDialog inherits Rectangle {
+                             alignment: start;
+                             horizontal-stretch: 1;
+                             OutputSection {
++                                seconds: root.duration-seconds;
+                                 first: true;
+                                 data: root.data;
+                                 bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+@@ -801,6 +837,7 @@ export component ExportDialog inherits Rectangle {
+                             alignment: start;
+                             horizontal-stretch: 1;
+                             OutputSection {
++                                seconds: root.duration-seconds;
+                                 first: true;
+                                 data: root.data;
+                                 bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+@@ -835,13 +872,26 @@ export component ExportDialog inherits Rectangle {
              Measure {
                  padding: 14px;
  
@@ -2281,10 +2406,10 @@ index 3581419..97a1e10 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..42f83d9
+index 0000000..b9e8945
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,511 @@
+@@ -0,0 +1,607 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +import { Button as KeyboardButton, CheckBox, ComboBox, ListView, LineEdit } from "std-widgets.slint";
@@ -2299,6 +2424,9 @@ index 0000000..42f83d9
 +    application: string,
 +    collection: int,
 +    marked: bool,
++    favorite: bool,
++    trashed: bool,
++    notes: string,
 +    created: string,
 +    details: string,
 +    cover: image,
@@ -2309,8 +2437,19 @@ index 0000000..42f83d9
 +    in property <[LayerRecording]> recordings;
 +    in property <string> folder;
 +    in property <string> exports;
++    in property <int> sort-index;
++    in property <image> sample-image;
++    in property <string> sample-path;
++    callback sample(string, int);
++    private property <int> editing: -1;
++    private property <bool> trash: root.groups[root.group-index] == "Trash";
++    function details(i: int) {
++        root.managing = false;
++        root.editing = root.editing == i ? -1 : i;
++    }
 +    in property <string> storage;
 +    in property <string> recovery;
++    in property <string> exporting;
 +    callback pick-spool();
 +    callback storage-action(string);
 +    in property <[int]> layouts;
@@ -2332,12 +2471,13 @@ index 0000000..42f83d9
 +        && root.local-y >= 0px && root.local-y < targets.visible-height
 +        ? Math.floor((root.local-y - targets.content-y) / 38px) : -1;
 +    changed managing => { root.confirming = false; }
-+    changed busy => { root.confirming = false; root.dragging = ""; }
++    changed busy => { root.editing = -1; root.confirming = false; root.dragging = ""; }
 +    private property <[string]> choices: ["One folder", "By app", "By date", "App / date"];
 +    callback select-group(string);
 +    callback organize(string, string, string);
 +    callback pick-exports();
 +    changed group-index => {
++        root.editing = -1;
 +        root.confirming = false;
 +        scroll.content-y = 0px;
 +        group-picker.current-index = root.group-index;
@@ -2345,7 +2485,7 @@ index 0000000..42f83d9
 +    changed groups => { group-picker.current-index = root.group-index; }
 +    in property <string> query;
 +    callback filter(string);
-+    changed query => { scroll.content-y = 0px; }
++    changed query => { root.editing = -1; scroll.content-y = 0px; }
 +    in property <string> status;
 +    in property <bool> busy;
 +    in property <bool> show-covers;
@@ -2472,7 +2612,7 @@ index 0000000..42f83d9
 +                horizontal-stretch: 1;
 +                min-width: 110px;
 +                text: root.query;
-+                placeholder: "Search by name or date";
++                placeholder: "Search recordings, tags or dates";
 +                edited(value) => { root.filter(value); }
 +            }
 +            if root.query != "": Text {
@@ -2485,7 +2625,7 @@ index 0000000..42f83d9
 +                width: 166px;
 +                selected(value) => { root.set-covers(value == "List with covers"); }
 +            }
-+            Button { label: root.managing ? "Done" : "Folders…"; glyph: Glyph.folder; enabled: !root.busy; clicked => { root.managing = !root.managing; } }
++            Button { label: root.managing ? "Done" : "Folders…"; glyph: Glyph.folder; enabled: !root.busy; clicked => { root.editing = -1; root.managing = !root.managing; } }
 +            Button { label: "Refresh"; ghost: true; enabled: !root.busy; clicked => { root.refresh(); } }
 +        }
 +
@@ -2546,6 +2686,11 @@ index 0000000..42f83d9
 +                    cross-axis-alignment: center;
 +                    Text { text: "Virtual folder"; color: Theme.fg; width: 104px; font-weight: Theme.weight-title; }
 +                    new-name := LineEdit { placeholder-text: "Folder name"; horizontal-stretch: 1; }
++                    if root.custom: Button {
++                        label: "Create inside";
++                        enabled: !root.busy && new-name.text != "";
++                        clicked => { root.organize("child", new-name.text, root.collections[root.group-index]); new-name.text = ""; }
++                    }
 +                    Button { label: "Create"; enabled: !root.busy && new-name.text != ""; clicked => { root.organize("create", new-name.text, ""); new-name.text = ""; } }
 +                }
 +                if root.custom && !root.confirming: HorizontalLayout {
@@ -2576,6 +2721,40 @@ index 0000000..42f83d9
 +            }
 +        }
 +
++        if root.editing >= 0 && root.editing < root.recordings.length: VerticalLayout {
++            spacing: 6px;
++            vertical-stretch: 0;
++            HorizontalLayout {
++                cross-axis-alignment: center;
++                spacing: 8px;
++                Text { text: "Name"; color: Theme.fg; width: 104px; }
++                title := LineEdit {
++                    private property <string> initial: root.recordings[root.editing].name;
++                    text: self.initial;
++                    changed initial => { self.text = self.initial; }
++                    horizontal-stretch: 1;
++                }
++                KeyboardButton { text: "Save name"; clicked => { root.organize("title", title.text, root.recordings[root.editing].path); } }
++                KeyboardButton { text: root.recordings[root.editing].favorite ? "Unfavorite" : "Favorite";
++                    clicked => { root.organize("favorite", "", root.recordings[root.editing].path); } }
++                KeyboardButton { text: root.trash ? "Restore" : "Move to trash";
++                    clicked => { root.organize("archive", root.trash ? "restore" : "trash", root.recordings[root.editing].path); } }
++                KeyboardButton { text: "Close"; clicked => { root.editing = -1; } }
++            }
++            HorizontalLayout {
++                cross-axis-alignment: center;
++                spacing: 8px;
++                Text { text: "Notes & tags"; color: Theme.fg; width: 104px; }
++                notes := LineEdit {
++                    private property <string> initial: root.recordings[root.editing].notes;
++                    text: self.initial;
++                    changed initial => { self.text = self.initial; }
++                    placeholder-text: "Description, #highlights, #friends";
++                    horizontal-stretch: 1;
++                }
++                KeyboardButton { text: "Save notes"; clicked => { root.organize("notes", notes.text, root.recordings[root.editing].path); } }
++            }
++        }
 +        HorizontalLayout {
 +            spacing: 12px;
 +            cross-axis-alignment: center;
@@ -2585,7 +2764,7 @@ index 0000000..42f83d9
 +                clicked => { root.mark(root.marked == root.recordings.length ? -2 : -1, false); }
 +            }
 +            if root.marked > 0: Text { text: "\{root.marked} selected"; color: Theme.accent; }
-+            if root.marked > 0 && root.collections.length > 1: HorizontalLayout {
++            if !root.trash && root.marked > 0 && root.collections.length > 1: HorizontalLayout {
 +                spacing: 8px;
 +                horizontal-stretch: 0;
 +                cross-axis-alignment: center;
@@ -2596,8 +2775,25 @@ index 0000000..42f83d9
 +            if root.marked > 0 && root.marked < root.recordings.length: KeyboardButton {
 +                text: "Clear"; clicked => { root.mark(-2, false); }
 +            }
++            if root.marked > 0: KeyboardButton {
++                text: root.trash ? "Restore" : "Move to trash";
++                enabled: !root.busy;
++                clicked => { root.organize("archive-batch", root.trash ? "restore" : "trash", ""); }
++            }
++            if !root.trash && root.marked > 0: KeyboardButton {
++                text: "Export selected";
++                enabled: !root.busy;
++                clicked => { root.organize("export-batch", "", ""); }
++            }
++            if root.marked == 0: ComboBox {
++                model: ["Newest", "Oldest", "Application", "Longest", "Largest", "Name"];
++                current-index: root.sort-index;
++                width: 146px;
++                enabled: !root.busy;
++                selected(value) => { root.organize("sort", value, ""); }
++            }
 +            Text {
-+                text: root.collections.length > 1 ? "Drag recordings to a folder" : "Create a virtual folder in Folders…";
++                text: root.exporting != "" ? root.exporting : root.trash ? "Files stay on disk" : root.collections.length > 1 ? "Drag recordings to a folder" : "Create a virtual folder in Folders…";
 +                horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; color: Theme.fg-muted;
 +            }
 +        }
@@ -2661,7 +2857,9 @@ index 0000000..42f83d9
 +                                private property <bool> multi;
 +                                private property <bool> range;
 +                                pointer-event(e) => {
-+                                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
++                                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
++                                        root.details(index);
++                                    } else if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
 +                                        self.moved-far = false;
 +                                        self.multi = e.modifiers.control;
 +                                        self.range = e.modifiers.shift;
@@ -2715,13 +2913,28 @@ index 0000000..42f83d9
 +                                    width: 108px;
 +                                    Rectangle {
 +                                        height: 61px;
++                                        private property <bool> sampling: hit.has-hover && !hit.pressed && !root.busy && root.dragging == ""
++                                            && hit.mouse-x >= self.absolute-position.x - hit.absolute-position.x
++                                            && hit.mouse-x < self.absolute-position.x - hit.absolute-position.x + self.width;
++                                        private property <int> step: 0;
++                                        changed sampling => { self.step = 0; }
++                                        private property <int> seek: floor(20 * (hit.mouse-x + hit.absolute-position.x - self.absolute-position.x) / self.width);
++                                        changed seek => { if self.sampling { self.step = max(0, min(19, self.seek)); } }
++                                        Timer {
++                                            interval: 420ms;
++                                            running: parent.sampling && parent.step < 20;
++                                            triggered => {
++                                                root.sample(recording.path, parent.step);
++                                                parent.step += 1;
++                                            }
++                                        }
 +                                        border-radius: Theme.r-sm;
 +                                        background: Theme.launch-well;
 +                                        clip: true;
 +                                        if recording.cover.width > 0: Image {
 +                                            width: parent.width;
 +                                            height: parent.height;
-+                                            source: recording.cover;
++                                            source: parent.sampling && root.sample-path == recording.path ? root.sample-image : recording.cover;
 +                                            image-fit: cover;
 +                                        }
 +                                        if recording.cover.width == 0: Icon {
@@ -2746,14 +2959,22 @@ index 0000000..42f83d9
 +                                        min-width: 0px;
 +                                    }
 +                                    Text {
-+                                        text: recording.created;
++                                        text: recording.notes != "" ? recording.created + "   " + recording.notes : recording.created;
 +                                        color: Theme.fg-muted;
 +                                        font-size: Theme.fs;
 +                                        overflow: elide;
 +                                        min-width: 0px;
 +                                    }
 +                                }
-+                                if root.collections.length > 1: VerticalLayout {
++                                VerticalLayout {
++                                    alignment: center;
++                                    KeyboardButton {
++                                        text: recording.favorite ? "★  Edit" : "Edit…";
++                                        enabled: !root.busy;
++                                        clicked => { root.details(index); }
++                                    }
++                                }
++                                if !root.trash && root.collections.length > 1 && root.width >= 990px: VerticalLayout {
 +                                    alignment: center;
 +                                    ComboBox {
 +                                        model: root.collections;
@@ -2798,17 +3019,19 @@ index 0000000..42f83d9
 +}
 diff --git a/src/crates/concat/ui/quick-trim.slint b/src/crates/concat/ui/quick-trim.slint
 new file mode 100644
-index 0000000..fcdc6b4
+index 0000000..43bc634
 --- /dev/null
 +++ b/src/crates/concat/ui/quick-trim.slint
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,258 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +import { Editor } from "editor.slint";
 +import { Theme } from "theme/theme.slint";
 +import { Glyph } from "icons.slint";
 +import { Fmt } from "util.slint";
 +import { Button } from "primitives/modal.slint";
-+import { StripData } from "timeline/model.slint";
++import { Wave } from "primitives/wave.slint";
++import { ScrollView, Slider, Button as NativeButton } from "std-widgets.slint";
++import { StripData, ClipKind } from "timeline/model.slint";
 +
 +component Clock inherits Text {
 +    in property <float> seconds;
@@ -2822,6 +3045,7 @@ index 0000000..fcdc6b4
 +export component QuickTrim inherits Rectangle {
 +    in property <StripData> strip;
 +    callback trim(bool, float);
++    private property <bool> mixer;
 +    property <float> span: Math.max(0.001, Editor.duration-seconds);
 +    property <float> frame: 1 / Math.max(1, Editor.frame-rate);
 +    property <float> cursor: Math.clamp(Editor.playhead, 0, root.span);
@@ -2881,6 +3105,67 @@ index 0000000..fcdc6b4
 +            Rectangle { horizontal-stretch: 1; }
 +            Text { text: root.drag == 1 || root.drag == 2 ? "Keep" : "Duration"; color: Theme.fg-muted; vertical-alignment: center; }
 +            Clock { seconds: root.last - root.first; color: Theme.accent; }
++        }
++        if root.mixer && Editor.clips.length > 1: ScrollView {
++            height: min(132px, (Editor.clips.length - 1) * 44px);
++            content-width: self.visible-width;
++            VerticalLayout {
++                padding-left: 20px;
++                padding-right: 20px;
++                for clip in Editor.clips: Rectangle {
++                    height: clip.kind == ClipKind.audio ? 44px : 0px;
++                    clip: true;
++                    if clip.kind == ClipKind.audio: HorizontalLayout {
++                        spacing: 10px;
++                        cross-axis-alignment: center;
++                        Text {
++                            width: min(200px, root.width * 0.23);
++                            text: clip.name;
++                            color: Theme.fg;
++                            overflow: elide;
++                        }
++                        NativeButton {
++                            width: 88px;
++                            text: Editor.tracks[clip.row].muted ? "Unmute" : "Mute";
++                            clicked => {
++                                let track = Editor.tracks[clip.row];
++                                Editor.track-flag-changed(clip.row, track.visible, !track.muted, track.locked);
++                            }
++                        }
++                        Rectangle {
++                            height: 28px;
++                            horizontal-stretch: 1;
++                            background: Theme.field;
++                            clip: true;
++                            if clip.wave != "": Wave {
++                                x: (clip.start + clip.wave-from * clip.duration) / root.span * parent.width;
++                                width: clip.wave-span * clip.duration / root.span * parent.width;
++                                height: parent.height;
++                                commands: clip.wave;
++                                gain: clip.volume;
++                                tint: Editor.tracks[clip.row].muted ? Theme.fg-muted : Theme.wave;
++                            }
++                            Rectangle {
++                                x: root.cursor / root.span * parent.width;
++                                width: 1px;
++                                background: Theme.accent;
++                            }
++                            TouchArea { clicked => { Editor.seek(self.mouse-x / self.width * root.span); } }
++                        }
++                        Slider {
++                            width: min(220px, root.width * 0.24);
++                            maximum: 200;
++                            private property <float> level: clip.volume * 100;
++                            value: self.level;
++                            changed level => { self.value = self.level; }
++                            accessible-label: clip.name + " volume";
++                            changed(v) => { Editor.clip-volume(clip.id, v / 100); }
++                        }
++                        Text { width: 46px; text: "\{round(clip.volume * 100)}%"; color: Theme.fg; }
++                        NativeButton { text: "Reset"; enabled: abs(clip.volume - 1) > 0.001; clicked => { Editor.clip-volume(clip.id, 1); } }
++                    }
++                }
++            }
 +        }
 +        area := Rectangle {
 +            height: 68px;
@@ -2977,6 +3262,11 @@ index 0000000..fcdc6b4
 +            cross-axis-alignment: center;
 +            spacing: 8px;
 +            Button { label: "Undo"; glyph: Glyph.undo; enabled: Editor.can-undo; ghost: true; clicked => { Editor.undo(); } }
++            if Editor.clips.length > 1: Button {
++                label: root.mixer ? "Hide audio" : "Audio";
++                glyph: Glyph.volume;
++                clicked => { root.mixer = !root.mixer; }
++            }
 +            Button { label: "Redo"; glyph: Glyph.redo; enabled: Editor.can-redo; ghost: true; clicked => { Editor.redo(); } }
 +            Rectangle { horizontal-stretch: 1; }
 +            Text {

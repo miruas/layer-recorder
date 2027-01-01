@@ -65,7 +65,7 @@ def main():
         os.execvp(program,[program,*arguments])
     parser = argparse.ArgumentParser(prog="layer",description="Layer multi-source recorder and editor")
     parser.add_argument("command", nargs="?", default="ui",
-                        choices=["ui", "download-model", "overlay", "autostart", "status", "record", "replay", "save-1", "save-5", "shutdown", "export", "bridge", "app-name", "doctor", "config", "gsr", "gsr-native", "gsr-ipc"])
+                        choices=["ui", "download-model", "overlay", "autostart", "status", "record", "replay", "save-1", "save-5", "save", "mark", "shutdown", "export", "bridge", "app-name", "doctor", "config", "gsr", "gsr-native", "gsr-ipc"])
     parser.add_argument("path", nargs="?")
     parser.add_argument("--legacy-editor", action="store_true",
                         help="Open the former Layer editor for a project with Layer-specific edits.")
@@ -156,14 +156,20 @@ def main():
         if args.command == "autostart":
             ensure_daemon()
             return
+        extra = {}
+        if args.command == "save":
+            if not args.path or not args.path.isdecimal() or not 1 <= int(args.path) <= 86400:
+                parser.error("save requires a duration in seconds from 1 to 86400")
+            extra = {"seconds": int(args.path)}
         ensure_daemon()
-        mapping = {"record": "toggle-record", "replay": "toggle-replay", "save-1": "save-replay",
+        mapping = {"mark": "mark", "save": "save-replay", "record": "toggle-record", "replay": "toggle-replay", "save-1": "save-replay",
                    "save-5": "save-replay", "status": "status", "shutdown": "shutdown"}
         from .common import settings
-        extra = {"seconds": settings()["replay_short" if args.command=="save-1" else "replay_long"]} if args.command.startswith("save-") else {}
+        if args.command in ("save-1", "save-5"):
+            extra = {"seconds": settings()["replay_short" if args.command=="save-1" else "replay_long"]}
         result = request(mapping[args.command], **extra)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        if args.command not in ("status", "save-1", "save-5") and not (args.command == "record" and not result.get("recording")):
+        if args.command not in ("status", "mark", "save", "save-1", "save-5") and not (args.command == "record" and not result.get("recording")):
             text = "Action completed."
             if args.command.startswith("save-"):
                 text = "Replay project saved."

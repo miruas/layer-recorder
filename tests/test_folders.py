@@ -119,3 +119,50 @@ class LibraryFolders(unittest.TestCase):
             rgb = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(cover),
                 "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
             self.assertEqual(rgb[0] > rgb[2], mode == "First frame")
+
+    def test_archive_metadata_and_undo_trash(self):
+        before = self.project.read_bytes()
+        for key, value in (("title", "Last round"), ("notes", "#clip with friends"),
+                           ("favorite", ""), ("archive", "trash")):
+            self.change(key, value, self.project)
+        listing = studio_service.recordings()
+        self.assertIn("Trash", listing["groups"])
+        row = listing["rows"][0]
+        self.assertTrue(row["trashed"])
+        self.assertEqual(row["name"], "Last round")
+        self.assertEqual(row["notes"], "#clip with friends")
+        self.change("archive", "restore", self.project)
+        listing = studio_service.recordings()
+        self.assertIn("Favorites", listing["groups"])
+        self.assertNotIn("Trash", listing["groups"])
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_large_library_cache_and_sort(self):
+        for i in range(40):
+            path = self.library / str(i) / "project.katman"
+            path.parent.mkdir()
+            path.write_text(json.dumps(dict(self.data, id=str(i), duration=i)))
+        self.change("sort", "Longest")
+        self.assertEqual(studio_service.recordings()["rows"][0]["seconds"], 39)
+        cache = next((self.root / "cache").glob("archive-*.json"))
+        before = cache.stat().st_mtime_ns
+        studio_service.recordings()
+        self.assertEqual(cache.stat().st_mtime_ns, before)
+        self.project.write_text(json.dumps(dict(self.data, duration=200)))
+        self.assertEqual(studio_service.recordings()["rows"][0]["seconds"], 200)
+        self.change("sort", "Largest")
+        self.assertIn("MiB", studio_service.recordings()["rows"][0]["details"])
+
+    def test_nested_rename_and_safe_cover_eviction(self):
+        self.change("create", "Games")
+        self.change("child", "Team", "Games")
+        self.change("assign", "Games / Team", self.project)
+        self.change("rename", "Matches", "Games")
+        self.assertEqual(folders.read_index(self.config)[1]["items"]["id:abc"], "Matches / Team")
+        folder = self.root / "cache/archive-covers-v2"
+        folder.mkdir(parents=True)
+        original = folder / "photo.jpg"
+        original.write_bytes(b"original")
+        (folder / ("a" * 64 + ".jpg")).write_bytes(b"cache")
+        studio_service.prune_covers(0)
+        self.assertEqual(list(folder.glob("*.jpg")), [original])

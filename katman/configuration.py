@@ -9,6 +9,7 @@ from pathlib import Path
 
 LAYOUTS = ('flat', 'application', 'date', 'application-date')
 DEFAULTS = {
+    'application_profiles': {},
     'recording_cache': '', 'exports': '~/Videos/Layer Exports', 'recording_layout': 'application',
     'export_layout': 'flat', 'group_by_app': True, 'cover_frame': 'first',
     'library': '~/Videos/Layer', 'fps': 60, 'bitrate': 18000, 'buffer': 300,
@@ -168,11 +169,42 @@ def validate_capture_combination(config):
     if mode in ('auto','qp','vbr') and quality=='custom':raise ValueError('QP/VBR/auto need a named capture_quality preset.')
 
 
+def validate_profiles(profiles):
+    limits = {"fps": (1, 240), "bitrate": (1000, 200000)}
+    if not isinstance(profiles, dict) or len(profiles) > 256:
+        raise ValueError("Use up to 256 application profiles.")
+    seen = set()
+    for name, profile in profiles.items():
+        if (not isinstance(name, str) or not 1 <= len(name) <= 80 or name != name.strip()
+                or not name.isprintable() or name.casefold() in seen):
+            raise ValueError("Use unique application names in application_profiles.")
+        seen.add(name.casefold())
+        if not isinstance(profile, dict) or not profile or profile.keys() - limits.keys():
+            raise ValueError("An application profile accepts fps and bitrate only.")
+        for key, value in profile.items():
+            low, high = limits[key]
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{name} {key} must be an integer from {low} to {high}.")
+
+
+def apply_profile(config, application):
+    for name, profile in config.get("application_profiles", {}).items():
+        if application.casefold() == name.casefold():
+            result = {**config, **profile}
+            if "bitrate" in profile:
+                result["capture_quality"] = "custom"
+                result["capture_advanced"] = {**config["capture_advanced"], "bitrate_mode": "cbr"}
+            validate_capture_combination(result)
+            return result
+    return config
+
+
 def validate_config(values):
     if not isinstance(values,dict):raise ValueError('Settings must be a JSON object.')
     unknown=set(values)-set(DEFAULTS)
     if unknown:raise ValueError('Unknown setting: '+', '.join(sorted(unknown)))
     result=copy.deepcopy(DEFAULTS);result.update(values)
+    validate_profiles(result['application_profiles'])
     for key,low,high in [('fps',1,240),('bitrate',1000,200000),('buffer',2,86400),('replay_short',1,86400),('replay_long',1,86400),('export_quality',0,51)]:
         if type(result[key]) is not int or not low<=result[key]<=high:raise ValueError(f'{key} must be an integer from {low} to {high}.')
     for key in ('recording_layout', 'export_layout'):

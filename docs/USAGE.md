@@ -9,8 +9,12 @@ layer record   # start/stop ordinary recording
 layer replay   # enable/disable replay
 layer save-1   # save the configured short replay duration
 layer save-5   # save the configured long replay duration
+layer save 45  # save up to 45 seconds from the current replay buffer
+layer mark     # add a timeline marker to the active capture
 layer status
 ```
+
+Choose a duration within the configured replay buffer. Bind either command in your desktop shortcut settings. Markers appear in the full editor timeline for saved recordings and replays that contain that instant. Pausing a recording also disables marker insertion until you resume.
 
 The compatibility command names do not fix the durations. Defaults are one and five minutes; change the buffer and short/long saves through the bundled normal GSR settings. Layer's Recording preferences opens that settings page and separately lets you choose its recording library. Capture-format changes apply to a newly started capture; stop/save an ordinary recording before reloading capture configuration.
 
@@ -55,7 +59,7 @@ Each recording keeps its project and media together. The editor suggests a name 
 
 **Group by app** filters existing projects by the application stored at capture, independently of disk layout. **Desktop** is the fallback when the desktop cannot identify the application.
 
-To create a virtual folder, open **Folders…**, enter a name and click **Create**. Choose a folder on the left to see its projects. **All recordings** shows the entire library.
+To create a virtual folder, open **Folders…**, enter a name and click **Create**. Choose a folder on the left to see its projects. **All recordings** shows recordings outside the trash.
 
 - Tick the boxes or Ctrl-click rows to select recordings. Shift-click a row to select a range. **Select all** applies to the current search and group. Changing either clears the selection.
 - Drag a recording or a selected group onto a folder. You can also select a destination under **Move to** and click **Move**. Use **No folder** to clear assignments.
@@ -154,3 +158,17 @@ Choose Export to set resolution, FPS, encoder and quality. GPU options depend on
 | Ctrl+E | Export |
 
 Global recording/overlay shortcuts are configured through GSR or the desktop's own bindings; see [Integration](INTEGRATION.md).
+
+## Finding and organizing clips
+
+Hover over a cover to sample the recording without audio. Move across it to seek. These samples use nearby keyframes. Layer keeps only the small static covers on disk. The sort menu supports date, application, duration, size and name. **Largest** checks media file sizes when you refresh.
+
+Right-click a row or choose **Edit…** to save a title, save searchable notes or mark a favorite. Use the group menu to open **Favorites** or **Trash**. Select items in **Trash** and click **Restore** to return them to the library. Trash hides references and leaves media on disk, so it frees no disk space.
+
+Select a virtual folder, open **Folders…**, enter a name and choose **Create inside**. Renaming a parent updates its child paths. Removing a parent leaves child folders and recordings accessible.
+
+## Audio and export
+
+In Quick Trim open **Audio** to see the linked tracks. Mute a track or adjust its level. In the export dialog, **Target size** estimates a video bitrate for the current duration. Enter a size in MB and click **Apply**. This calculation reserves 192 kbps for audio and 5% for overhead. The actual size depends on the encoder. This option requires a bitrate-controlled encode.
+
+To export multiple recordings, save any edits first. Select the rows and choose **Export selected**. Layer renders one saved project at a time in a low-priority process using the export folder and layout. You can continue editing. Click **Refresh** to see progress or the result. A failed item does not stop the remaining jobs. Existing files are preserved.

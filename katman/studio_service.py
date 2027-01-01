@@ -4,15 +4,22 @@
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .common import CACHE, SETTINGS_FILE, atomic_json, load_project, request, settings
 from .concat_bridge import prepare
 from .configuration import DEFAULTS, LAYOUTS, load_settings
-from . import folders, recovery
+from . import folders, recovery, export_queue
+
+
+def valid_entry(entry):
+    return (type(entry.get("seconds")) is int and
+            all(isinstance(entry.get(k), str) for k in ("ref", "application", "name", "created", "details")))
 
 
 def recordings():
@@ -21,6 +28,16 @@ def recordings():
     _, index = folders.read_index(SETTINGS_FILE)
     names = index["folders"]
     positions = {name: i+1 for i, name in enumerate(names)}
+    order = index.get("sort", "Newest")
+    cache_path = CACHE / ("archive-" + hashlib.sha256(os.fsencode(library)).hexdigest() + ".json")
+    old, current = {}, {}
+    try:
+        if cache_path.stat().st_size < 32 * 1024 * 1024:
+            saved = json.loads(cache_path.read_text())
+            if isinstance(saved, dict):
+                old = saved
+    except (ValueError, OSError):
+        pass
     result = []
     for directory, dirs, files in os.walk(library):
         if len(Path(directory).relative_to(library).parts) >= 4:
@@ -30,33 +47,65 @@ def recordings():
             continue
         path = Path(directory) / "project.katman"
         try:
-            if path.stat().st_size > 32 * 1024 * 1024:
+            st = path.lstat()
+            if st.st_size > 32 * 1024 * 1024 or not stat.S_ISREG(st.st_mode):
                 continue
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
-                continue
-            duration = data.get("recorded_duration")
-            seconds = max(0, int(data["duration"] if duration is None else duration))
-            created = data.get("created")
-            name = data.get("name")
-            audio = sum(source["type"] == "audio" for source in data["sources"])
-            assigned = index["items"].get(folders.reference(path, data))
-            result.append({
-                "application": folders.application(data),
-                "collection": positions.get(assigned, 0),
-                "path": str(path.absolute()),
-                "name": name if isinstance(name, str) and name else path.parent.name,
-                "created": created if isinstance(created, str) else "",
-                "details": f"{seconds // 60}:{seconds % 60:02d} · {audio} audio",
-            })
+            stamp = [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+            key = str(path.absolute())
+            entry = old.get(key)
+            if not isinstance(entry, dict) or entry.get("stamp") != stamp or not valid_entry(entry) or order == "Largest":
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
+                    continue
+                duration = data.get("recorded_duration")
+                seconds = max(0, int(data["duration"] if duration is None else duration))
+                created = data.get("created")
+                name = data.get("name")
+                audio = sum(source["type"] == "audio" for source in data["sources"])
+                entry = dict(stamp=stamp, ref=folders.reference(path, data),
+                             application=folders.application(data), seconds=seconds,
+                             name=name if isinstance(name, str) and name else path.parent.name,
+                             created=created if isinstance(created, str) else "",
+                             details=f"{seconds // 60}:{seconds % 60:02d} · {audio} audio")
+            current[key] = entry
+            ref = entry["ref"]
+            meta = index.get("metadata", {}).get(ref, {})
+            row = dict(entry, path=key, collection=positions.get(index["items"].get(ref), 0),
+                       name=meta.get("title") or entry["name"], notes=meta.get("notes", ""),
+                       favorite=bool(meta.get("favorite")), trashed=bool(meta.get("trashed")))
+            if order == "Largest":
+                total = 0
+                parent = path.parent.resolve()
+                for source in data["sources"]:
+                    try:
+                        file = (parent / source["file"]).resolve()
+                        if file.is_relative_to(parent) and file.is_file():
+                            total += file.stat().st_size
+                    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                        continue
+                row.update(size=total, details=f"{total / 2**20:.1f} MiB · {row['details']}")
+            result.append(row)
         except (OSError, KeyError, ValueError, TypeError, OverflowError):
             continue
-    result.sort(key=lambda row: (row["created"], row["path"]), reverse=True)
+    if current != old and (len(current) >= 40 or old):
+        try:
+            atomic_json(cache_path, current)
+        except OSError:
+            pass
+    result.sort(key=lambda row: (row["created"], row["path"]), reverse=order != "Oldest")
+    if order in ("Longest", "Largest"):
+        result.sort(key=lambda row: row["size" if order == "Largest" else "seconds"], reverse=True)
+    elif order in ("Name", "Application"):
+        result.sort(key=lambda row: row[order.lower()].casefold())
     groups = ["All recordings"] + ["Folder / " + name for name in names]
     if cfg["group_by_app"]:
         groups += sorted({"App / " + row["application"] for row in result}, key=str.casefold)
+    if any(row["favorite"] and not row["trashed"] for row in result):
+        groups.append("Favorites")
+    if any(row["trashed"] for row in result):
+        groups.append("Trash")
     pending = recovery.pending(cfg, CACHE)
-    return {"storage": recovery.describe(recovery.location(cfg, CACHE)),
+    return {"exporting": export_queue.summary(), "sort_index": folders.SORTS.index(order), "storage": recovery.describe(recovery.location(cfg, CACHE)),
             "recovery": "Interrupted recording found. Restore completed segments to the library." if pending else "",
             "folder": str(library), "rows": result, "groups": groups,
             "collections": [folders.UNFILED, *names],
@@ -77,7 +126,7 @@ def set_library(path):
     return recordings()
 
 
-def recording_cover(project):
+def recording_cover(project, sample=None):
     """Decode only the opening frame or a short, downscaled tail."""
     project = Path(project)
     if not project.is_file() or project.stat().st_size > 32 * 1024 * 1024:
@@ -91,6 +140,19 @@ def recording_cover(project):
     else:
         return None
 
+    if sample is not None:
+        if not 0 <= sample < 20:
+            raise ValueError("Preview is outside the recording.")
+        # Seek directly into the source. Only a single, scaled RGB frame crosses IPC.
+        position = float(source.get("trim_in", 0)) + float(data["duration"]) * sample / 20
+        return subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-threads", "1",
+            "-filter_threads", "1", "-protocol_whitelist", "file",
+            "-format_whitelist", "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
+            "-ss", str(position), "-noaccurate_seek", "-i", str(media),
+            "-map", "0:v:0", "-frames:v", "1", "-an", "-threads", "1",
+            "-vf", "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+            capture_output=True, timeout=3, check=True).stdout
     stat = media.stat()
     last = load_settings(SETTINGS_FILE).get("cover_frame") == "last"
     fingerprint = (last, str(media), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
@@ -122,8 +184,35 @@ def recording_cover(project):
     return str(cover)
 
 
+def prune_covers(limit=64 * 1024 * 1024):
+    """Occasionally evict older Layer JPEGs without walking the cache on each scroll."""
+    folder = CACHE / "archive-covers-v2"
+    checked = folder / ".checked"
+    if not folder.is_dir() or folder.is_symlink():
+        return
+    try:
+        if checked.exists() and time.time() - checked.stat().st_mtime < 3600:
+            return
+        if checked.is_symlink():
+            return
+        checked.touch(mode=0o600)
+        files = []
+        for file in folder.glob("*.jpg"):
+            if len(file.stem) == 64 and all(c in "0123456789abcdef" for c in file.stem):
+                st = file.lstat()
+                files.append((st.st_mtime_ns, st.st_size, file))
+        total = 0
+        for _, size, path in sorted(files, reverse=True):
+            total += size
+            if total > limit:
+                path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def recording_covers(projects):
     """Keep rows aligned even if a recording disappears during scrolling."""
+    prune_covers()
     covers = []
     for project in projects:
         try:
@@ -155,6 +244,10 @@ def main():
     operation, *args = sys.argv[1:]
     if operation == "recordings" and not args:
         output = recordings()
+    elif operation == "sample" and len(args) == 2:
+        os.nice(10)
+        sys.stdout.buffer.write(recording_cover(args[0], int(args[1])) or b"")
+        return
     elif operation == "cover" and len(args) == 1:
         output = recording_cover(args[0])
     elif operation == "covers" and 1 <= len(args) <= 4:
@@ -163,6 +256,9 @@ def main():
         output = folders.default_output(args[1], load_settings(SETTINGS_FILE), audio=args[0] == "audio")
     elif operation == "prepare-open" and len(args) == 1:
         output = {**folders.destination(args[0], load_settings(SETTINGS_FILE)), "path": str(prepare(args[0]))}
+    elif operation == "queue" and not args:
+        export_queue.enqueue(json.load(sys.stdin))
+        output = recordings()
     elif operation == "recover" and not args:
         recovery.restore(load_settings(SETTINGS_FILE), CACHE)
         output = recordings()

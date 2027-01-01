@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.5
+
+- Add virtual subfolders, favorites, titles, notes and reversible trash. Sort recordings and preview frames on hover.
+- Cache library metadata for larger archives and periodically remove old covers.
+- Adjust individual audio tracks in Quick Trim. Calculate a bitrate from a target size or export multiple saved projects in the background.
+- Set capture FPS and bitrate per application in the settings file. Use `layer mark` for a timeline marker and `layer save 45` for a custom replay length.
+
 ## 0.8.4
 
 - Choose temporary storage independently for each new recording and check free space in the archive.
