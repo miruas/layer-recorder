@@ -5,8 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from katman import overlay_raster
-from katman.studio_render import font_file, quote
+from layer_core import overlay_raster
+from layer_core.studio_render import font_file, quote
 
 
 class OverlayRaster(unittest.TestCase):
@@ -41,7 +41,7 @@ class OverlayRaster(unittest.TestCase):
 
     def test_literal_text_and_cli_exact_framing(self):
         request=self.request();request['text']="100% %{n} \\ ' : Turkish Şğ"
-        run=subprocess.run([sys.executable,'-m','katman.overlay_raster'],input=json.dumps(request).encode(),capture_output=True)
+        run=subprocess.run([sys.executable,'-m','layer_core.overlay_raster'],input=json.dumps(request).encode(),capture_output=True)
         self.assertEqual(run.returncode,0,run.stderr.decode())
         self.assertEqual(len(run.stdout),257*100*4)
         self.assertTrue(any(run.stdout[3::4]))

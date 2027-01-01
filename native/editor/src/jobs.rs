@@ -132,7 +132,7 @@ impl Jobs {
                     let python = std::env::var("LAYER_PYTHON").unwrap_or_else(|_| "python3".into());
                     let kind = if request["options"]["audio_only"] == true { "audio" } else { "video" };
                     let output = Command::new(python).current_dir(&root)
-                        .args(["-m", "katman.studio_service", "default-output", kind,
+                        .args(["-m", "layer_core.studio_service", "default-output", kind,
                             request["path"].as_str().unwrap_or_default()]).output()?;
                     anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
                     request["output"] = serde_json::from_slice(&output.stdout)?;
@@ -146,7 +146,7 @@ impl Jobs {
                 ))
                 .unwrap_or_else(|_| root.as_os_str().to_os_string());
                 let child = Command::new(python)
-                    .args(["-m", "katman.editor_worker"])
+                    .args(["-m", "layer_core.editor_worker"])
                     .env("PYTHONPATH", python_path)
                     .current_dir(&root)
                     .process_group(0)
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn cancelling_a_blocked_persistence_gate_finishes_without_spawning_python() {
         let directory = tempfile::tempdir().unwrap();
-        let package = directory.path().join("katman");
+        let package = directory.path().join("layer_core");
         fs::create_dir(&package).unwrap();
         fs::write(package.join("__init__.py"), "").unwrap();
         let marker = directory.path().join("spawned");

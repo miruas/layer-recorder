@@ -14,7 +14,7 @@ pub struct Platform {
 }
 impl Platform {
     pub fn new(root: &Path) -> Result<Self> {
-        Self::module(root, "katman.native_platform")
+        Self::module(root, "layer_core.native_platform")
     }
     pub fn module(root: &Path, module: &str) -> Result<Self> {
         let python = std::env::var("LAYER_PYTHON").unwrap_or_else(|_| "python3".into());

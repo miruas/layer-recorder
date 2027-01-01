@@ -46,7 +46,7 @@ def enqueue(paths):
         with tempfile.TemporaryFile() as request:
             request.write(json.dumps([jobs, cfg["exports"], cfg["export_layout"]]).encode())
             request.seek(0)
-            subprocess.Popen([sys.executable, "-m", "katman.export_queue"], cwd=APP,
+            subprocess.Popen([sys.executable, "-m", "layer_core.export_queue"], cwd=APP,
                              stdin=request, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              pass_fds=(lock.fileno(),), start_new_session=True)
 

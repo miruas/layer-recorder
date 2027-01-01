@@ -6,9 +6,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from katman.configuration import profile, validate_config
-from katman.gsr_preferences import effective_settings, read_gsr_preferences
-from katman.hardware import capture_command, capture_resolution_limit
+from layer_core.configuration import profile, validate_config
+from layer_core.gsr_preferences import effective_settings, read_gsr_preferences
+from layer_core.hardware import capture_command, capture_resolution_limit
 
 
 class CaptureResolution(unittest.TestCase):

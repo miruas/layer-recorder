@@ -120,7 +120,7 @@ def export_project(path, destination, progress=None, cancel=None, preview=False)
     size = (max(2, round(w/2)*2), max(2, round(h/2)*2))
     temp_output = dest.with_name("." + dest.stem + "-" + uuid.uuid4().hex[:8] + ".mp4")
     try:
-        with tempfile.TemporaryDirectory(prefix="katman-export-", dir=dest.parent) as td:
+        with tempfile.TemporaryDirectory(prefix="layer-export-", dir=dest.parent) as td:
             td = Path(td)
             parts = []
             total = sum((s["end"]-s["start"])/s.get("speed",1) for s in sections)

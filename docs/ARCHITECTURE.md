@@ -2,6 +2,8 @@
 
 Layer 0.8 combines a Rust recording service and a single native Rust archive/editor. The pinned Layer GSR fork produces every captured video/audio track. Python remains a headless configuration bridge and media worker; there is no Python GUI, automatic wf-recorder fallback or separate second editor window.
 
+The Python package lives in `layer_core/`. Run `python -m layer_core` from the repository root. The `.katman` project format, existing settings and data directories, control socket and `katman.service` keep their original names for compatibility.
+
 ## Data flow
 
 ```text

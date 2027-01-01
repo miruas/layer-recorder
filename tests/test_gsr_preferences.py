@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman.gsr_preferences import (
+from layer_core.gsr_preferences import (
     config_path,
     effective_settings,
     read_gsr_preferences,
@@ -238,12 +238,12 @@ class GsrCommonSettings(unittest.TestCase):
         return layer_file, gsr_file
 
     def test_advanced_qp_validates_after_canonical_quality_merge(self):
-        from katman.common import settings as common_settings
+        from layer_core.common import settings as common_settings
         with tempfile.TemporaryDirectory() as directory:
             layer_file, gsr_file = self._files(directory,
                 {"capture_advanced":{"bitrate_mode":"qp"}},
                 {"replay":{"record_options":{"video_quality":"high"}}})
-            with patch("katman.common.SETTINGS_FILE",layer_file), patch.dict(os.environ,{"LAYER_GSR_CONFIG":str(gsr_file)}):
+            with patch("layer_core.common.SETTINGS_FILE",layer_file), patch.dict(os.environ,{"LAYER_GSR_CONFIG":str(gsr_file)}):
                 self.assertEqual(common_settings()["capture_quality"],"high")
                 gsr_file.write_text(json.dumps({"replay":{"record_options":{"video_quality":"custom"}}}))
                 with self.assertRaisesRegex(ValueError,"named capture_quality"):
@@ -253,28 +253,28 @@ class GsrCommonSettings(unittest.TestCase):
                     common_settings()
 
     def test_cpu_codec_validation_uses_effective_codec(self):
-        from katman.common import settings as common_settings
+        from layer_core.common import settings as common_settings
         with tempfile.TemporaryDirectory() as directory:
             layer_file,gsr_file=self._files(directory,
                 {"capture_codec":"hevc","capture_advanced":{"encoder":"cpu"}},
                 {"replay":{"record_options":{"codec":"h264"}}})
-            with patch("katman.common.SETTINGS_FILE",layer_file), patch.dict(os.environ,{"LAYER_GSR_CONFIG":str(gsr_file)}):
+            with patch("layer_core.common.SETTINGS_FILE",layer_file), patch.dict(os.environ,{"LAYER_GSR_CONFIG":str(gsr_file)}):
                 self.assertEqual(common_settings()["capture_codec"],"h264")
                 gsr_file.write_text(json.dumps({"replay":{"record_options":{"codec":"hevc"}}}))
                 with self.assertRaisesRegex(ValueError,"CPU encoding"):
                     common_settings()
 
     def test_local_sources_keep_strict_combination_validation(self):
-        from katman.configuration import validate_config
+        from layer_core.configuration import validate_config
         for mode in ({"gsr_preferences":False},{"gsr_source":"layer"},{"gsr_source":"off"}):
             with self.subTest(mode=mode),self.assertRaisesRegex(ValueError,"named capture_quality"):
                 validate_config({**mode,"capture_advanced":{"bitrate_mode":"qp"}})
 
     def test_common_settings_mode_precedence_and_no_export_mutation(self):
-        from katman.common import settings as common_settings
+        from layer_core.common import settings as common_settings
         with tempfile.TemporaryDirectory() as directory:
             layer_file, gsr_file = self._files(directory, {"export_quality": 24, "export_codec": "libx265"}, gsr())
-            with patch("katman.common.SETTINGS_FILE", layer_file), patch.dict(os.environ, {"LAYER_GSR_CONFIG": str(gsr_file)}):
+            with patch("layer_core.common.SETTINGS_FILE", layer_file), patch.dict(os.environ, {"LAYER_GSR_CONFIG": str(gsr_file)}):
                 replay = common_settings(mode="replay")
                 record = common_settings(mode="record")
         self.assertEqual((replay["fps"], replay["capture_codec"]), (90, "av1"))
@@ -284,22 +284,22 @@ class GsrCommonSettings(unittest.TestCase):
             self.assertEqual(result["export_codec"], "libx265")
 
     def test_common_settings_optout_ignores_gsr(self):
-        from katman.common import settings as common_settings
+        from layer_core.common import settings as common_settings
         with tempfile.TemporaryDirectory() as directory:
             layer_file, gsr_file = self._files(directory, {"gsr_preferences": False, "fps": 48}, gsr())
-            with patch("katman.common.SETTINGS_FILE", layer_file), patch.dict(os.environ, {"LAYER_GSR_CONFIG": str(gsr_file)}):
+            with patch("layer_core.common.SETTINGS_FILE", layer_file), patch.dict(os.environ, {"LAYER_GSR_CONFIG": str(gsr_file)}):
                 result = common_settings()
         self.assertEqual(result["fps"], 48)
         self.assertEqual(result["capture_codec"], "h264")
 
     def test_common_settings_uses_explicit_gsr_config_setting(self):
-        from katman.common import settings as common_settings
+        from layer_core.common import settings as common_settings
         with tempfile.TemporaryDirectory() as directory:
             layer_file = Path(directory) / "settings.json"
             gsr_file = Path(directory) / "explicit-config"
             layer_file.write_text(json.dumps({"gsr_config": str(gsr_file)}))
             gsr_file.write_text(json.dumps(gsr(record_options={"fps": 144})))
-            with patch("katman.common.SETTINGS_FILE", layer_file), patch.dict(os.environ, {}, clear=False):
+            with patch("layer_core.common.SETTINGS_FILE", layer_file), patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("LAYER_GSR_CONFIG", None)
                 result = common_settings(mode="record")
         self.assertEqual(result["fps"], 144)

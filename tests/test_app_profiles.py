@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import unittest
-from katman.configuration import apply_profile, validate_config
+from layer_core.configuration import apply_profile, validate_config
 
 
 class ApplicationProfiles(unittest.TestCase):
@@ -22,7 +22,7 @@ class ApplicationProfiles(unittest.TestCase):
 class ReplayDuration(unittest.TestCase):
     def test_custom_seconds(self):
         from unittest.mock import patch
-        from katman import __main__ as cli
+        from layer_core import __main__ as cli
         self.enterContext(patch.object(cli, "ensure_daemon"))
         self.enterContext(patch("builtins.print"))
         request = self.enterContext(patch.object(cli, "request", return_value="project.katman"))

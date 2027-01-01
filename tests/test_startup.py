@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from katman import __main__ as cli
+from layer_core import __main__ as cli
 
 
 class ManagedStartup(unittest.TestCase):
@@ -31,7 +31,7 @@ class ManagedStartup(unittest.TestCase):
                 cli.ensure_daemon()
                 run.assert_not_called()
                 self.assertEqual(spawn.call_count,1)
-                self.assertEqual(spawn.call_args.args[0][1:], ['-m','katman.daemon'])
+                self.assertEqual(spawn.call_args.args[0][1:], ['-m','layer_core.daemon'])
 
 
 if __name__ == '__main__':

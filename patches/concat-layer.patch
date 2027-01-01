@@ -1361,7 +1361,7 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..0cc18db
+index 0000000..418adb6
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
 @@ -0,0 +1,638 @@
@@ -1643,7 +1643,7 @@ index 0000000..0cc18db
 +            let Some(root) = std::env::var_os("LAYER_STUDIO_ROOT") else { continue };
 +            let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
 +            let Ok(frame) = Command::new(python).current_dir(root)
-+                .args(["-m", "katman.studio_service", "sample", &path, &step.to_string()])
++                .args(["-m", "layer_core.studio_service", "sample", &path, &step.to_string()])
 +                .output() else { continue };
 +            if !frame.status.success() || frame.stdout.len() != 160*90*3 { continue; }
 +            let _ = weak.upgrade_in_event_loop(move |app| {
@@ -1982,7 +1982,7 @@ index 0000000..0cc18db
 +    let mut command = Command::new(python);
 +    command
 +        .current_dir(root)
-+        .args(["-m", "katman.studio_service", operation]);
++        .args(["-m", "layer_core.studio_service", operation]);
 +    // A selection can exceed the OS argument size limit. Send one atomic request.
 +    let output = if operation == "organize" || operation == "queue" {
 +        let payload = paths.into_iter().next().ok_or("Missing folder action")?;

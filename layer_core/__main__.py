@@ -28,7 +28,7 @@ def ensure_daemon():
         log = open(CACHE / "service.log", "ab")
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(APP), env.get("PYTHONPATH", "")]))
-        subprocess.Popen([sys.executable, "-m", "katman.daemon"], cwd=APP, env=env,
+        subprocess.Popen([sys.executable, "-m", "layer_core.daemon"], cwd=APP, env=env,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         log.close()
     for _ in range(100):

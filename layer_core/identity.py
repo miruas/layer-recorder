@@ -152,7 +152,7 @@ def _remember(provider, name):
 
 
 def desktop_integrations():
-    """Return the same provider report as :mod:`katman.platform_capture`."""
+    """Return the same provider report as :mod:`layer_core.platform_capture`."""
     from .platform_capture import desktop_integrations as report
     return report()
 

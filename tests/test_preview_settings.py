@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from katman.configuration import DEFAULTS, load_settings, profile, validate_config
+from layer_core.configuration import DEFAULTS, load_settings, profile, validate_config
 
 
 class PreviewSettings(unittest.TestCase):
@@ -43,7 +43,7 @@ class PreviewSettings(unittest.TestCase):
                 validate_config({'preview_fps': fps})
 
     def test_gsr_sync_preserves_explicit_preview_choices(self):
-        from katman.gsr_preferences import effective_settings
+        from layer_core.gsr_preferences import effective_settings
         layer = validate_config({'preview_resolution': 'native', 'preview_fps': 60})
         gsr = {'record': {'record_options': {'fps': 120, 'change_video_resolution': True, 'video_width': 1920, 'video_height': 1080}}}
         result = effective_settings(layer, gsr, 'record')

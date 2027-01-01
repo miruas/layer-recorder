@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from katman import profiles
-from katman.configuration import load_settings
+from layer_core import profiles
+from layer_core.configuration import load_settings
 
 
 class ProfileControls(unittest.TestCase):
@@ -23,7 +23,7 @@ class ProfileControls(unittest.TestCase):
         profiles.update(self.path, 'profile', 'Game', '45,10000,1')
         self.assertTrue(focus.matches('GAME'))
         self.assertFalse(focus.matches(None))
-        with patch('katman.profiles.load_settings', side_effect=AssertionError):
+        with patch('layer_core.profiles.load_settings', side_effect=AssertionError):
             self.assertTrue(focus.matches('Game'))
         profiles.update(self.path, 'mic-defaults', '10', '')
         data = profiles.controls(load_settings(self.path), ['game', 'App'])
@@ -49,8 +49,8 @@ class ProfileControls(unittest.TestCase):
             i = args.index('pulse')
             args[i:i+3] = ['lavfi', '-i', 'sine=frequency=440']
             return run(args, **kwargs)
-        with patch('katman.profiles.subprocess.run', side_effect=tone):
+        with patch('layer_core.profiles.subprocess.run', side_effect=tone):
             self.assertIn('Signal detected', profiles.mic_test())
-        with patch('katman.profiles.subprocess.run', side_effect=subprocess.TimeoutExpired('ffmpeg', 8)):
+        with patch('layer_core.profiles.subprocess.run', side_effect=subprocess.TimeoutExpired('ffmpeg', 8)):
             with self.assertRaises(ValueError):
                 profiles.mic_test()

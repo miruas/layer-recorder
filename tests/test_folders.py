@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman import folders, studio_service
-from katman.configuration import load_settings, validate_config
+from layer_core import folders, studio_service
+from layer_core.configuration import load_settings, validate_config
 
 
 class LibraryFolders(unittest.TestCase):

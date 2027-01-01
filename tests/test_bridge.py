@@ -4,12 +4,12 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from katman import bridge
+from layer_core import bridge
 
 
 class BridgeActions(unittest.TestCase):
-    @patch("katman.__main__.ensure_daemon")
-    @patch("katman.bridge.request")
+    @patch("layer_core.__main__.ensure_daemon")
+    @patch("layer_core.bridge.request")
     def test_independent_replay_does_not_follow_overlay_stop(self, request, ensure):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "CONFIG", Path(tmp)):
             marker = Path(tmp) / "independent-replay"
@@ -27,7 +27,7 @@ class BridgeActions(unittest.TestCase):
             request.assert_called_with("gsr-action", command="replay-off")
 
     def test_atomic_settings_write_uses_private_unique_temp(self):
-        from katman.common import atomic_json
+        from layer_core.common import atomic_json
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.json"
             other = Path(tmp) / "other"
@@ -41,10 +41,10 @@ class BridgeActions(unittest.TestCase):
             self.assertFalse(list(Path(tmp).glob(".layer-*")))
             self.assertIn("60", path.read_text())
 
-    @patch('katman.__main__.subprocess.Popen')
-    @patch('katman.bridge.request')
-    @patch('katman.__main__.ensure_daemon')
-    @patch('katman.bridge.settings', return_value={'replay_short': 60, 'replay_long': 300})
+    @patch('layer_core.__main__.subprocess.Popen')
+    @patch('layer_core.bridge.request')
+    @patch('layer_core.__main__.ensure_daemon')
+    @patch('layer_core.bridge.settings', return_value={'replay_short': 60, 'replay_long': 300})
     def test_save_durations_and_explicit_states(self, settings, ensure, request, notify):
         request.return_value = 'project.katman'
         bridge.mirror('save-1')

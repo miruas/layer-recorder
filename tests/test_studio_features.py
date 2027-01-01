@@ -7,10 +7,10 @@ import subprocess
 import unittest
 from pathlib import Path
 import test_studio
-from katman.common import atomic_json,run,probe
-from katman.studio_model import from_project,import_sources
-from katman.studio_render import export_studio
-from katman.studio_jobs import build_proxies,stabilize,transcribe,track_region
+from layer_core.common import atomic_json,run,probe
+from layer_core.studio_model import from_project,import_sources
+from layer_core.studio_render import export_studio
+from layer_core.studio_jobs import build_proxies,stabilize,transcribe,track_region
 
 class StudioFeatures(unittest.TestCase):
     setUp=test_studio.StudioRender.setUp

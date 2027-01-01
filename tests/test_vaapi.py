@@ -10,12 +10,12 @@ class VaapiExports(unittest.TestCase):
     render=test_studio.StudioRender.render
     pixel=test_studio.StudioRender.pixel
     def test_h264_vaapi(self):
-        from katman.studio_model import from_project
+        from layer_core.studio_model import from_project
         self.model=from_project(self.project)
         file,info=self.render('vaapi-h264.mp4',{'codec':'h264_vaapi','vaapi_device':os.environ['LAYER_TEST_VAAPI_DEVICE'],'quality':24})
         self.assertEqual(info['streams'][0]['codec_name'],'h264');self.assertGreater(self.pixel(file,20,20)[0],180)
     def test_hevc_vaapi(self):
-        from katman.studio_model import from_project
+        from layer_core.studio_model import from_project
         self.model=from_project(self.project)
         file,info=self.render('vaapi-hevc.mkv',{'codec':'hevc_vaapi','vaapi_device':os.environ['LAYER_TEST_VAAPI_DEVICE'],'quality':24})
         self.assertEqual(info['streams'][0]['codec_name'],'hevc')

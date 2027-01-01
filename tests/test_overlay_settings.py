@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman import overlay_settings as overlay
+from layer_core import overlay_settings as overlay
 
 
 class OverlaySettings(unittest.TestCase):

@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman import editor_worker as worker
-from katman import studio_jobs, studio_render
-from katman.common import atomic_json, probe, run
-from katman.studio_model import duration
+from layer_core import editor_worker as worker
+from layer_core import studio_jobs, studio_render
+from layer_core.common import atomic_json, probe, run
+from layer_core.studio_model import duration
 
 
 def model_fixture():
@@ -178,7 +178,7 @@ class EditorWorker(unittest.TestCase):
     def test_waveforms_measure_real_audio_and_reuse_cache(self):
         result=self.request(operation='waveforms');self.assertTrue(result['ok'],result)
         data=result['data']['items'];self.assertEqual(len(data),1);self.assertGreater(max(data[0]['peaks']),.1);self.assertLessEqual(len(data[0]['peaks']),1024)
-        with patch('katman.studio_render.run_process',side_effect=AssertionError('Cached waveform unexpectedly decoded audio again')):
+        with patch('layer_core.studio_render.run_process',side_effect=AssertionError('Cached waveform unexpectedly decoded audio again')):
             again=self.request(operation='waveforms')
         self.assertEqual(again,result)
 
@@ -433,7 +433,7 @@ class EditorWorker(unittest.TestCase):
         root = Path(worker.__file__).resolve().parent.parent
         code = (
             "import sys, json;"
-            "from katman import editor_worker as w;"
+            "from layer_core import editor_worker as w;"
             "r = w.request({'operation': 'import_srt', 'text': '1\\n00:00:00,000 --> 00:00:01,000\\nHi\\n'});"
             "print(json.dumps(r));"
             "print('PySide6' in sys.modules)"
@@ -449,7 +449,7 @@ class EditorWorker(unittest.TestCase):
 
         payload = json.dumps({"operation": "import_srt", "text": "1\n00:00:00,000 --> 00:00:01,000\nHi\n"}) + "\n"
         process = subprocess.run(
-            [sys.executable, "-m", "katman.editor_worker"], cwd=root, env=environment,
+            [sys.executable, "-m", "layer_core.editor_worker"], cwd=root, env=environment,
             input=payload, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(process.returncode, 0, process.stderr)

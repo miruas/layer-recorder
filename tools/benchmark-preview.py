@@ -3,10 +3,10 @@
 import argparse,json,subprocess,tempfile,time,sys,os
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from katman.common import atomic_json
-from katman.studio_model import from_project
-from katman.studio_render import export_studio
-from katman.studio_jobs import preview_options
+from layer_core.common import atomic_json
+from layer_core.studio_model import from_project
+from layer_core.studio_render import export_studio
+from layer_core.studio_jobs import preview_options
 
 def fixture(root,seconds=2):
     (root/'media').mkdir();sources=[]
@@ -29,7 +29,7 @@ def main():
             t=time.monotonic();export_studio(path,root/(label+'.png'),options,model=model,window=(.8,.85),frame=True);result[label]=round(time.monotonic()-t,4)
         t=time.monotonic();export_studio(path,root/'full.mp4',options,model=model);result['full_preencode']=round(time.monotonic()-t,4)
         if args.stream:
-            proc=subprocess.Popen([sys.executable,'-m','katman.preview_stream'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            proc=subprocess.Popen([sys.executable,'-m','layer_core.preview_stream'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             t=time.monotonic();proc.stdin.write(json.dumps(dict(path=str(path),model=model,position=.8,size=options['size'],fps=24,audio=False)).encode());proc.stdin.close()
             count=options['size'][0]*options['size'][1]*4;data=proc.stdout.read(count);result['first_stream_frame']=round(time.monotonic()-t,4);result['first_frame_bytes']=len(data)
             proc.stdout.read();err=proc.stderr.read();proc.wait();assert proc.returncode==0,err.decode()

@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman.buffer_storage import create_ram_buffer
-from katman.native_runtime import program
+from layer_core.buffer_storage import create_ram_buffer
+from layer_core.native_runtime import program
 
 
 def mount_type(path):
@@ -43,7 +43,7 @@ class RamReplay(unittest.TestCase):
 
     def test_wrapper_forwards_allocator_stderr(self):
         error=subprocess.CompletedProcess(['synthetic-layer-recorderd','ram-create'],1,'','synthetic allocator failure')
-        with patch('katman.buffer_storage.program',return_value='synthetic-layer-recorderd'),patch('katman.buffer_storage.subprocess.run',return_value=error) as run:
+        with patch('layer_core.buffer_storage.program',return_value='synthetic-layer-recorderd'),patch('layer_core.buffer_storage.subprocess.run',return_value=error) as run:
             with self.assertRaises(RuntimeError) as caught:create_ram_buffer()
         self.assertEqual(str(caught.exception),'synthetic allocator failure')
         run.assert_called_once_with(['synthetic-layer-recorderd','ram-create'],capture_output=True,text=True,timeout=10)

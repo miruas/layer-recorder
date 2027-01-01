@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from katman.studio_jobs import _tracking_frames, track_region
+from layer_core.studio_jobs import _tracking_frames, track_region
 
 
 class TrackingCli(unittest.TestCase):
@@ -35,7 +35,7 @@ class TrackingCli(unittest.TestCase):
         original=self.video.read_bytes();progress=[]
         def fixture(_path,destination,*_args,**_kwargs):shutil.copy2(self.video,destination)
         # Any dependency on a wheel's hidden video decoder would fail this test.
-        with patch('katman.studio_jobs.export_studio',side_effect=fixture), patch.object(cv2,'VideoCapture',side_effect=AssertionError('VideoIO must not be used'),create=True):
+        with patch('layer_core.studio_jobs.export_studio',side_effect=fixture), patch.object(cv2,'VideoCapture',side_effect=AssertionError('VideoIO must not be used'),create=True):
             keys=track_region(self.root/'project.katman',model,annotation,progress=progress.append)
         self.assertGreater(len(keys['x']),10)
         self.assertAlmostEqual(keys['x'][-1][1],58,delta=1.5)

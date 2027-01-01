@@ -341,7 +341,7 @@ index 217f0fc..9476cc7 100644
              } else {
                  const char *args[] = { "gsr-global-hotkeys", "--set-led", "Scroll Lock", enabled ? "on" : "off", nullptr };
 diff --git a/src/Overlay.cpp b/src/Overlay.cpp
-index 921bdd3..efd21b1 100644
+index 921bdd3..95c1b63 100644
 --- a/src/Overlay.cpp
 +++ b/src/Overlay.cpp
 @@ -1,3 +1,4 @@
@@ -537,9 +537,9 @@ index 921bdd3..efd21b1 100644
 +                mgl::vec2f(button_width, button_height));
 +            button->add_item("Open recordings", "ui", config.main_config.layer_editor_hotkey.to_string(false, false));
 +            button->on_click = [this](const std::string &id) {
-+                const char *katman_args[] = {"layer", id.c_str(), nullptr};
++                const char *layer_args[] = {"layer", id.c_str(), nullptr};
 +                hide();
-+                exec_program_daemonized(katman_args);
++                exec_program_daemonized(layer_args);
 +            };
 +            main_buttons_list->add_widget(std::move(button));
 +        }

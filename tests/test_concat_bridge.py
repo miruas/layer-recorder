@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman.concat_bridge import CONCAT_VERSION, TICKS_PER_SECOND, prepare
+from layer_core.concat_bridge import CONCAT_VERSION, TICKS_PER_SECOND, prepare
 
 
 class ConcatBridge(unittest.TestCase):
@@ -30,7 +30,7 @@ class ConcatBridge(unittest.TestCase):
         self.path.write_text(json.dumps(self.project))
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, {"XDG_DATA_HOME": str(root / "data")}).start()
-        self.probe = patch("katman.concat_bridge.probe", side_effect=self.probe_media).start()
+        self.probe = patch("layer_core.concat_bridge.probe", side_effect=self.probe_media).start()
 
     def test_microphone_defaults_only_on_first_import(self):
         self.project["sources"][1]["kind"] = "microphone"
@@ -38,7 +38,7 @@ class ConcatBridge(unittest.TestCase):
         self.path.write_text(json.dumps(self.project))
         cfg = self.recording / "settings.json"
         cfg.write_text('{"mic_denoise":true,"mic_normalize":true}')
-        with patch("katman.common.SETTINGS_FILE", cfg):
+        with patch("layer_core.common.SETTINGS_FILE", cfg):
             path = prepare(self.path) / "project.concat"
             items = {item["name"]: item for item in json.loads(path.read_text())["items"].values()}
             self.assertEqual([f["package"] for f in items["Microphone"]["filters"]],

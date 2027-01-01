@@ -13,6 +13,7 @@ def upgrade_cached_patch(source, patch):
     """Recognize an older released patch and keep any unrelated local edits."""
     known = {
         "concat-layer.patch": [
+            ("v0.8.6", "96692b62ca0a05c22b1da1570c2fc39c57485f7e777a26dcb90c3831d48e909f"),
             ("12ccca739515c539c6ab4464463e2184889faf1e", "8a36dea84011ff55ce747518f91d208c47aa7e5b17cc801f76a10f29aff7a6cc"),
             ("dfeca16fc0f2659dbed5a58a1172414b84ad3816", "467dd5f856077efd0af82b21a24e89b96be619c84f34995e6425fe09c7f657f1"),
             ("a5c51d54fb917f949ba3156fd00171ed45dec21f", "b24d7c328daff7d1e41955d94bab9879d5623c8491ecd68333db3403a544e469"),
@@ -22,6 +23,7 @@ def upgrade_cached_patch(source, patch):
             ("v0.8.0", "7d9253492e292a0598fc0e63c9559f5f45be7589320c49c6f670e53949bcd248"),
         ],
         "gsr-ui-layer.patch": [
+            ("v0.8.6", "db8a6e2fb63f4d8efcaa48ddf684006894b990585509b3ca3f3b9d1717079f68"),
             ("6161ff18061ca219924e9bd70502919a402a1a83", "60af7f4a1e679fe4dbfad9e400c5db8dd0601c5ca82c2c33735ff0a4c3815bcd"),
             ("v0.8.3", "1e99dfe5878c33d95155205a2e68c1367d756a217dde8c107fb488da4bec46a8"),
             ("v0.8.1", "1b5ba420fc9c200595627cb103f4484834147e8e552fb2313b9dfd55538e71bc"),
@@ -178,7 +180,7 @@ def main():
         if shutil.which('rsvg-convert'):
             installed = (args.destdir.resolve() / dest.relative_to('/')) if args.destdir else dest
             icon = installed / 'share/gsr-ui/images/gpu_screen_recorder_logo.png'
-            run('rsvg-convert','-w','128','-h','128','-o',icon,ROOT/'katman/assets/katman.svg')
+            run('rsvg-convert','-w','128','-h','128','-o',icon,ROOT/'layer_core/assets/layer.svg')
     print('Built '+args.component+(' fork based on ' if args.component=='gpu-screen-recorder' else ' from ')+spec['revision'])
 
 if __name__=='__main__':main()

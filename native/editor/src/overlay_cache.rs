@@ -106,8 +106,8 @@ impl Key {
     }
     fn module(&self) -> &'static str {
         match self {
-            Self::Title(_) => "katman.overlay_raster",
-            Self::Caption(_) => "katman.caption_raster",
+            Self::Title(_) => "layer_core.overlay_raster",
+            Self::Caption(_) => "layer_core.caption_raster",
         }
     }
     fn bounds(&self) -> [u32; 2] {
@@ -961,7 +961,7 @@ mod caption_tests {
         ];
         for (worker, expected) in cases {
             let directory = tempfile::tempdir().unwrap();
-            let package = directory.path().join("katman");
+            let package = directory.path().join("layer_core");
             std::fs::create_dir(&package).unwrap();
             std::fs::write(package.join("__init__.py"), "").unwrap();
             std::fs::write(package.join("caption_raster.py"), worker).unwrap();

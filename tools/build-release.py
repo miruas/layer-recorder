@@ -27,7 +27,7 @@ def main():
     version=tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version'];work=ROOT/'build/release';payload=work/'package/payload';out=ROOT/'dist';out.mkdir(exist_ok=True)
     if payload.exists():shutil.rmtree(payload)
     app=payload/'usr/lib/layer-recorder';app.mkdir(parents=True)
-    shutil.copytree(ROOT/'katman',app/'katman',ignore=shutil.ignore_patterns('__pycache__','*.pyc'));shutil.copy2(ROOT/'run.sh',app/'run.sh')
+    shutil.copytree(ROOT/'layer_core',app/'layer_core',ignore=shutil.ignore_patterns('__pycache__','*.pyc'));shutil.copy2(ROOT/'run.sh',app/'run.sh')
     for binary in ('gpu-screen-recorder','gsr-cli','layer-recorderd','layer-studio','layer-editor'):
         file=ROOT/'bin'/binary
         if not file.is_file():parser.error('Build native component first: '+binary)
@@ -69,9 +69,9 @@ def main():
     docs=payload/'usr/share/doc/layer-recorder';shutil.copytree(ROOT/'docs',docs);shutil.copytree(ROOT/'examples',docs/'examples');shutil.copy2(ROOT/'README.md',docs/'README.md')
     def write(name,text,mode=0o644):
         file=payload/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_text(text);file.chmod(mode)
-    write('usr/bin/layer','#!/bin/sh\nexport PYTHONPATH=/usr/lib/layer-recorder${PYTHONPATH:+:$PYTHONPATH}\nexec /usr/bin/python3 -m katman "$@"\n',0o755)
+    write('usr/bin/layer','#!/bin/sh\nexport PYTHONPATH=/usr/lib/layer-recorder${PYTHONPATH:+:$PYTHONPATH}\nexec /usr/bin/python3 -m layer_core "$@"\n',0o755)
     write('usr/bin/layer-download-model','#!/bin/sh\nexport PYTHONPATH=/usr/lib/layer-recorder${PYTHONPATH:+:$PYTHONPATH}\nexec /usr/bin/python3 /usr/lib/layer-recorder/tools/download-model.py "$@"\n',0o755)
-    write('usr/share/applications/katman.desktop','[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent recording and editing\nExec=layer ui %f\nIcon=/usr/lib/layer-recorder/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
+    write('usr/share/applications/katman.desktop','[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent recording and editing\nExec=layer ui %f\nIcon=/usr/lib/layer-recorder/layer_core/assets/layer.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
     write('usr/share/mime/packages/katman.xml','<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="application/x-katman-project"><comment>Layer recording project</comment><glob pattern="*.katman"/></mime-type></mime-info>\n')
     write('usr/lib/systemd/user/katman.service','[Unit]\nDescription=Layer recording service\nAfter=graphical-session.target\nPartOf=graphical-session.target\nRequisite=graphical-session.target\n\n[Service]\nEnvironment=PYTHONPATH=/usr/lib/layer-recorder\nExecStart=/usr/lib/layer-recorder/bin/layer-recorderd --root /usr/lib/layer-recorder\nWorkingDirectory=/usr/lib/layer-recorder\nRestart=on-failure\nRestartSec=3\nTimeoutStopSec=120\n\n[Install]\nWantedBy=graphical-session.target\n')
     # Never install host preferences or start captures as a package side effect.

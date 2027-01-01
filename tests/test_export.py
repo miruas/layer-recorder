@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from katman.common import atomic_json, load_project, probe, run
-from katman.export import export_project
+from layer_core.common import atomic_json, load_project, probe, run
+from layer_core.export import export_project
 
 
 class ExportIntegration(unittest.TestCase):

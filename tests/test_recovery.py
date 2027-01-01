@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from katman import recovery
-from katman.configuration import validate_config
+from layer_core import recovery
+from layer_core.configuration import validate_config
 
 
 class Recovery(unittest.TestCase):
@@ -38,7 +38,7 @@ class Recovery(unittest.TestCase):
     def test_low_disk_never_drops_pending_recording(self):
         piece = self.video / "0-2000000-00000000.mkv"
         piece.write_bytes(b"original")
-        with patch("katman.recovery.shutil.disk_usage") as usage:
+        with patch("layer_core.recovery.shutil.disk_usage") as usage:
             usage.return_value.free = 1
             with self.assertRaisesRegex(ValueError, "Free space"):
                 recovery.restore(self.config, self.base)

@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from katman.identity import application_label, focused_application
-from katman.platform_capture import desktop_integrations, displays
+from layer_core.identity import application_label, focused_application
+from layer_core.platform_capture import desktop_integrations, displays
 
 
 def result(stdout='', returncode=0, stderr=''):
@@ -48,8 +48,8 @@ class PortableApplicationIdentity(unittest.TestCase):
         client = {'class': 'firefox', 'initialClass': 'Navigator',
                   'title': 'Private bank tab'}
         with self.environment({'HYPRLAND_INSTANCE_SIGNATURE': 'synthetic'}):
-            with patch('katman.identity.CACHE', Path(self.temp.name)), \
-                 patch('katman.identity.subprocess.check_output',
+            with patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+                 patch('layer_core.identity.subprocess.check_output',
                        return_value=json.dumps(client).encode()) as check:
                 self.assertEqual(focused_application(), 'Firefox')
                 check.assert_called_once_with(['hyprctl', 'activewindow', '-j'],
@@ -62,8 +62,8 @@ class PortableApplicationIdentity(unittest.TestCase):
             {'application': 'Firefox', 'provider': 'hyprland'}))
         overlay = {'class': 'layer-recorder', 'title': 'Layer overlay'}
         with self.environment({'HYPRLAND_INSTANCE_SIGNATURE': 'synthetic'}), \
-             patch('katman.identity.CACHE', Path(self.temp.name)), \
-             patch('katman.identity.subprocess.check_output',
+             patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+             patch('layer_core.identity.subprocess.check_output',
                    return_value=json.dumps(overlay).encode()):
             self.assertEqual(focused_application(), 'Firefox')
         self.assertEqual(json.loads(self.cache.read_text()),
@@ -82,8 +82,8 @@ class PortableApplicationIdentity(unittest.TestCase):
         for node, expected in cases:
             with self.subTest(expected=expected), \
                  self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-                 patch('katman.identity.CACHE', Path(self.temp.name)), \
-                 patch('katman.identity.subprocess.check_output',
+                 patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+                 patch('layer_core.identity.subprocess.check_output',
                        return_value=json.dumps(sway_tree(node)).encode()) as check:
                 value = focused_application(remember=False)
                 self.assertEqual(value, expected or 'Desktop')
@@ -95,8 +95,8 @@ class PortableApplicationIdentity(unittest.TestCase):
             {'type': 'con', 'pid': 7, 'app_id': 'firefox', 'focused': True},
             {'type': 'con', 'pid': 42, 'app_id': 'vesktop'})
         with self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-             patch('katman.identity.CACHE', Path(self.temp.name)), \
-             patch('katman.identity.subprocess.check_output',
+             patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+             patch('layer_core.identity.subprocess.check_output',
                    return_value=json.dumps(tree).encode()):
             self.assertEqual(focused_application(pid=42), 'Discord')
 
@@ -104,8 +104,8 @@ class PortableApplicationIdentity(unittest.TestCase):
         self.cache.write_text(json.dumps(
             {'application': 'Firefox', 'provider': 'hyprland'}))
         with self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-             patch('katman.identity.CACHE', Path(self.temp.name)), \
-             patch('katman.identity.subprocess.check_output',
+             patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+             patch('layer_core.identity.subprocess.check_output',
                    side_effect=OSError('synthetic sway failure')):
             self.assertEqual(focused_application(), 'Desktop')
         self.assertEqual(json.loads(self.cache.read_text()),
@@ -117,8 +117,8 @@ class PortableApplicationIdentity(unittest.TestCase):
             'WM_CLASS(STRING) = "Navigator", "firefox"',
         ]
         with self.environment({'DISPLAY': ':99', 'XDG_SESSION_TYPE': 'x11'}), \
-             patch('katman.identity.CACHE', Path(self.temp.name)), \
-             patch('katman.identity.subprocess.check_output',
+             patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+             patch('layer_core.identity.subprocess.check_output',
                    side_effect=[value.encode() for value in outputs]) as check:
             self.assertEqual(focused_application(), 'Firefox')
         self.assertEqual([call.args[0] for call in check.call_args_list], [
@@ -138,8 +138,8 @@ class PortableApplicationIdentity(unittest.TestCase):
                                    'XDG_SESSION_TYPE': 'wayland',
                                    'WAYLAND_DISPLAY': 'wayland-0',
                                    'DISPLAY': ':99'}), \
-                 patch('katman.identity.CACHE', Path(self.temp.name)), \
-                 patch('katman.identity.subprocess.check_output') as check:
+                 patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+                 patch('layer_core.identity.subprocess.check_output') as check:
                 self.assertEqual(focused_application(), 'Desktop')
                 check.assert_not_called()
 
@@ -148,8 +148,8 @@ class PortableApplicationIdentity(unittest.TestCase):
             with self.subTest(desktop=desktop), \
                  self.environment({'XDG_CURRENT_DESKTOP': desktop,
                                    'XDG_SESSION_TYPE': 'x11', 'DISPLAY': ':99'}), \
-                 patch('katman.identity.CACHE', Path(self.temp.name)), \
-                 patch('katman.identity.subprocess.check_output', side_effect=[
+                 patch('layer_core.identity.CACHE', Path(self.temp.name)), \
+                 patch('layer_core.identity.subprocess.check_output', side_effect=[
                      b'_NET_ACTIVE_WINDOW(WINDOW): window id # 0x21',
                      b'WM_CLASS(STRING) = "Navigator", "firefox"']) as check:
                 self.assertEqual(focused_application(remember=False), 'Firefox')
@@ -219,7 +219,7 @@ class PortableMonitorGeometry(unittest.TestCase):
              'current_mode': {'width': 640, 'height': 480}},
         ]
         with self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    side_effect=geometry_factory(monitors, outputs)) as run:
             items = displays('synthetic-gsr')
         self.assertEqual(run.call_count, 2)
@@ -247,7 +247,7 @@ class PortableMonitorGeometry(unittest.TestCase):
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), \
                  self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-                 patch('katman.platform_capture.subprocess.run',
+                 patch('layer_core.platform_capture.subprocess.run',
                        side_effect=geometry_factory('SYNTH-A|1920x1080\n',
                                                     failure=failure)):
                 self.assertEqual(displays('synthetic-gsr'), [dict(
@@ -274,7 +274,7 @@ class PortableMonitorGeometry(unittest.TestCase):
 
         with self.environment({'DISPLAY': ':99', 'XDG_SESSION_TYPE': 'x11',
                                'XDG_CURRENT_DESKTOP': 'i3'}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    side_effect=run) as execute:
             items = displays('synthetic-gsr')
         self.assertEqual(execute.call_args_list[1].args[0], ['xrandr', '--query'])
@@ -293,7 +293,7 @@ class PortableMonitorGeometry(unittest.TestCase):
                                'XDG_SESSION_TYPE': 'wayland',
                                'WAYLAND_DISPLAY': 'wayland-0',
                                'DISPLAY': ':99'}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    return_value=result('SYNTH-A|1280x720\n')) as run:
             items = displays('synthetic-gsr')
         self.assertEqual(items[0]['layout_provider'], 'synthetic')
@@ -306,7 +306,7 @@ class PortableMonitorGeometry(unittest.TestCase):
                                                     'width': 1280, 'height': 720},
                     'current_mode': {'width': 1920, 'height': 1080}}]
         with self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    side_effect=geometry_factory('DP-1|1920x1080\nOTHER|800x600\n',
                                                 outputs)):
             items = displays('synthetic-gsr', ['DP-1'])
@@ -316,7 +316,7 @@ class PortableMonitorGeometry(unittest.TestCase):
 
     def test_inventory_and_adapter_commands_have_bounded_timeouts(self):
         with self.environment({'SWAYSOCK': '/run/user/1/sway-ipc.sock'}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    side_effect=geometry_factory('SYNTH-A|1920x1080\n',
                                                 [])) as run:
             displays('synthetic-gsr')

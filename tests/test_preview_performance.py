@@ -13,12 +13,12 @@ import sys
 import unittest
 from unittest.mock import patch
 import test_export
-from katman import editor_worker as worker, studio_render
-from katman.common import atomic_json
-from katman.studio_model import from_project
-from katman.studio_render import compile_graph, media_fingerprint, export_studio
-from katman.preview_stream import stream
-from katman.studio_jobs import preview_options
+from layer_core import editor_worker as worker, studio_render
+from layer_core.common import atomic_json
+from layer_core.studio_model import from_project
+from layer_core.studio_render import compile_graph, media_fingerprint, export_studio
+from layer_core.preview_stream import stream
+from layer_core.studio_jobs import preview_options
 
 
 class PreviewStream(unittest.TestCase):
@@ -123,7 +123,7 @@ class PreviewStream(unittest.TestCase):
         for track in payload['model']['tracks']:
             if track['kind']=='audio':track['mute']=True
             for clip in track['clips']:clip.update(freeze=True,freeze_at=0,duration=120)
-        process=subprocess.Popen([sys.executable,'-m','katman.preview_stream'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        process=subprocess.Popen([sys.executable,'-m','layer_core.preview_stream'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         try:
             process.stdin.write(json.dumps(payload).encode());process.stdin.close()
             self.assertEqual(len(process.stdout.read(250*160*4)),250*160*4)

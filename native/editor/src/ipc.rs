@@ -12,7 +12,7 @@ pub fn settings()->Result<Value>{
 }
 pub fn resolved_settings(root:&Path)->Result<Value>{
  let python=std::env::var("LAYER_PYTHON").unwrap_or_else(|_|"python3".into());
- let out=Command::new(python).args(["-c","import json; from katman.common import settings; print(json.dumps(settings()))"]).env("PYTHONPATH",root).current_dir(root).output()?;
+ let out=Command::new(python).args(["-c","import json; from layer_core.common import settings; print(json.dumps(settings()))"]).env("PYTHONPATH",root).current_dir(root).output()?;
  if !out.status.success(){bail!("{}",String::from_utf8_lossy(&out.stderr).trim());}Ok(serde_json::from_slice(&out.stdout)?)
 }
 static SETTINGS_WRITES:std::sync::Mutex<()>=std::sync::Mutex::new(());
@@ -79,7 +79,7 @@ pub fn gsr_action(root:&Path,action:&str)->Result<Value>{
  if !GSR_ACTIONS.contains(&action){bail!("Unsupported GPU Screen Recorder action.");}
  let python=std::env::var("LAYER_PYTHON").unwrap_or_else(|_|"python3".into());
  let out=Command::new(python)
-  .args(["-m","katman","gsr",action])
+  .args(["-m","layer_core","gsr",action])
   .env("PYTHONPATH",root)
   .current_dir(root)
   .stdin(Stdio::null())

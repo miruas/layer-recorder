@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rename the Python package to `layer_core`. Rebuild the native components when updating a source checkout. Existing recording projects and settings need no migration.
+
 ## 0.8.6
 
 - Set per-app FPS, bitrate and optional replay on focus from the archive.

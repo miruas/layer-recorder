@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from PIL import Image,ImageChops
-from katman import caption_raster
-from katman.studio_render import caption_ass,quote,export_studio
-from katman.common import atomic_json
+from layer_core import caption_raster
+from layer_core.studio_render import caption_ass,quote,export_studio
+from layer_core.common import atomic_json
 
 
 def rgba_pixels(image):
@@ -114,11 +114,11 @@ class CaptionRaster(unittest.TestCase):
 
     def test_cli_has_bounded_header_and_exact_packed_payload(self):
         request=self.request();request['captions']=[{'text':'Türkçe {x} 100% \\'}]
-        result=subprocess.run([sys.executable,'-m','katman.caption_raster'],input=json.dumps(request).encode(),capture_output=True)
+        result=subprocess.run([sys.executable,'-m','layer_core.caption_raster'],input=json.dumps(request).encode(),capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr.decode())
         line,pixels=result.stdout.split(b'\n',1);self.assertLessEqual(len(line)+1,256);header=json.loads(line)
         self.assertEqual(len(pixels),header['width']*header['height']*4);self.assertTrue(any(pixels[3::4]))
-        invalid=subprocess.run([sys.executable,'-m','katman.caption_raster'],input=b' '*(caption_raster.MAX_REQUEST_BYTES+1),capture_output=True)
+        invalid=subprocess.run([sys.executable,'-m','layer_core.caption_raster'],input=b' '*(caption_raster.MAX_REQUEST_BYTES+1),capture_output=True)
         self.assertNotEqual(invalid.returncode,0);self.assertEqual(invalid.stdout,b'')
 
     def test_invalid_requests_fail_before_process_or_filesystem_work(self):

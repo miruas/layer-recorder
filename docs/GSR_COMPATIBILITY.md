@@ -32,7 +32,7 @@ The upstream [manual](../upstream/gpu-screen-recorder/gpu-screen-recorder.1) rem
 | Independent audio | GSR Opus at 256 kbps in segmented Matroska. Metadata records the probed codec. |
 | AAC / MP3 / lossless FLAC capture | Not selectable Layer capture formats. Pinned GSR disables FLAC. Editor audio export is separate. |
 
-The fork adds exact `app:layer-node:<PipeWire-id>` selectors, first-packet timestamp sidecars and segmented-Matroska codec compatibility. Its `--info` reports the Layer node-selector extension and whether the FFmpeg segment muxer was compiled. The independent-track engine requires these extensions; stock GSR is not a drop-in replacement. See [command planning](../katman/hardware.py), [platform bridge](../katman/native_platform.py), [audio selectors](../upstream/gpu-screen-recorder/src/pipewire_audio.c) and [Rust capture](../native/recorder/src/capture.rs).
+The fork adds exact `app:layer-node:<PipeWire-id>` selectors, first-packet timestamp sidecars and segmented-Matroska codec compatibility. Its `--info` reports the Layer node-selector extension and whether the FFmpeg segment muxer was compiled. The independent-track engine requires these extensions; stock GSR is not a drop-in replacement. See [command planning](../layer_core/hardware.py), [platform bridge](../layer_core/native_platform.py), [audio selectors](../upstream/gpu-screen-recorder/src/pipewire_audio.c) and [Rust capture](../native/recorder/src/capture.rs).
 
 ## Audio, replay and control
 

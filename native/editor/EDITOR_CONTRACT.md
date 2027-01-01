@@ -10,7 +10,7 @@ Use serde_json::Value to retain unknown fields. Export `duration(model)`, `clip_
 
 Methods: `load(path: &Path)->Result<Self>`, `save(&mut self)->Result<()>`, `checkpoint(&mut self)`, `undo(&mut self)`, `redo(&mut self)`, `selected_clip(&self)->Option<&Value>`, `selected_clip_mut(&mut self)->Option<&mut Value>`, `split_selected(&mut self)->Result<()>`, `delete_selected(&mut self)`, `duplicate_selected(&mut self)`, `copy_selected(&mut self)`, `paste(&mut self)`, `move_selected(&mut self,delta:f64)`, `trim_selected(&mut self,left:bool,delta:f64)->Result<()>`.
 
-Mutating editing methods checkpoint once internally, update revision, validate bounds and preserve source media. Direct UI edits use checkpoint before editing. Save changes only project.studio atomically, retaining original sources/metadata and unknown project fields. Relative media paths must stay inside the project folder. Loading supports directory/project.katman. Baseline algorithms are in katman/studio_model.py; preserve variable speed, freeze, reverse, timing/keyframe/fade envelope slicing. Tests include parity fixtures against Python model where practical.
+Mutating editing methods checkpoint once internally, update revision, validate bounds and preserve source media. Direct UI edits use checkpoint before editing. Save changes only project.studio atomically, retaining original sources/metadata and unknown project fields. Relative media paths must stay inside the project folder. Loading supports directory/project.katman. Baseline algorithms are in layer_core/studio_model.py; preserve variable speed, freeze, reverse, timing/keyframe/fade envelope slicing. Tests include parity fixtures against Python model where practical.
 
 ## Headless worker API (editor_worker.py)
 

@@ -2,8 +2,8 @@
 """Real Rust socket/lifecycle tests with explicitly synthetic CPU video, never the desktop."""
 import concurrent.futures,json,os,shutil,socket,stat,subprocess,tempfile,time,unittest
 from pathlib import Path
-from katman.common import APP
-from katman.configuration import profile
+from layer_core.common import APP
+from layer_core.configuration import profile
 
 @unittest.skipUnless((APP/'bin/layer-recorderd').is_file(),'Build the Rust core with tools/build-native.py recorder')
 class NativeCore(unittest.TestCase):
@@ -126,14 +126,14 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
         self.assertEqual(len(project['sections']),2)
         self.assertLess(project['recorded_duration'],project['source_duration']-.5)
         self.assertAlmostEqual(project['recorded_duration'],sum(v['end']-v['start'] for v in project['sections']),places=5)
-        from katman.export import validate
+        from layer_core.export import validate
         validate(project)
-        from katman.export import export_project
+        from layer_core.export import export_project
         rendered=p.parent/'paused-timeline.mp4'
         export_project(p,rendered)
         probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_format','-of','json',str(rendered)]))
         self.assertAlmostEqual(float(probe['format']['duration']),project['recorded_duration'],delta=.2)
-        from katman.studio_model import from_project
+        from layer_core.studio_model import from_project
         studio=from_project(project)
         lengths=[sum(c['duration'] for c in t['clips']) for t in studio['tracks'] if t['kind']=='video']
         self.assertTrue(lengths);self.assertAlmostEqual(lengths[0],project['recorded_duration'],delta=.25)
@@ -254,7 +254,7 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
         paths=list(self.library.rglob('project.katman'));self.assertEqual(len(paths),1);self.project(paths[0]);self.assertEqual(self.process.returncode,0)
 
     def test_custom_disk_and_interrupted_session_recovery(self):
-        from katman import recovery
+        from layer_core import recovery
         config = self.root / 'settings.json'
         spool = self.root / 'Storage with spaces'
         spool.mkdir()

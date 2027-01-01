@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
-from katman import bridge, gsr_control
+from layer_core import bridge, gsr_control
 
 
 FAKE_CLI = """#!/usr/bin/env python3
@@ -47,7 +47,7 @@ class FakeOverlay(unittest.TestCase):
         })
         self.environment.start()
         self.addCleanup(self.environment.stop)
-        self.cli = patch("katman.gsr_control.cli", return_value=str(self.binary))
+        self.cli = patch("layer_core.gsr_control.cli", return_value=str(self.binary))
         self.cli.start()
         self.addCleanup(self.cli.stop)
 
@@ -73,7 +73,7 @@ class ActionValidation(FakeOverlay):
         self.assertFalse(self.log.exists())
 
     def test_missing_overlay_cli_is_a_truthful_error(self):
-        with patch("katman.gsr_control.cli", return_value=None):
+        with patch("layer_core.gsr_control.cli", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "overlay CLI is missing"):
                 gsr_control.run("pause")
 
@@ -140,7 +140,7 @@ class RealArgvDispatch(FakeOverlay):
 
 class LayerGsrCli(FakeOverlay):
     def main(self, argv):
-        from katman.__main__ import main
+        from layer_core.__main__ import main
         output, error = io.StringIO(), io.StringIO()
         with patch.object(sys, "argv", argv), redirect_stdout(output), redirect_stderr(error):
             main()
@@ -168,8 +168,8 @@ class LayerGsrCli(FakeOverlay):
 
 
 class BridgePause(FakeOverlay):
-    @patch("katman.__main__.ensure_daemon")
-    @patch("katman.bridge.request", return_value={"paused": True})
+    @patch("layer_core.__main__.ensure_daemon")
+    @patch("layer_core.bridge.request", return_value={"paused": True})
     def test_pause_actions_are_idempotent_explicit_states(self, request, _ensure):
         bridge.mirror("pause-on")
         bridge.mirror("pause-on")
@@ -180,8 +180,8 @@ class BridgePause(FakeOverlay):
         bridge.mirror("pause-off")
         self.assertEqual(request.call_args_list[-1], unittest.mock.call("gsr-action",command="pause-off"))
 
-    @patch("katman.__main__.ensure_daemon")
-    @patch("katman.bridge.request")
+    @patch("layer_core.__main__.ensure_daemon")
+    @patch("layer_core.bridge.request")
     def test_unknown_bridge_action_does_not_start_the_daemon(self, request, ensure):
         with self.assertRaisesRegex(ValueError, "Unknown GPU Screen Recorder"):
             bridge.mirror("pause")

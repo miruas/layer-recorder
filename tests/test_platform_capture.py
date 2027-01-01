@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from katman.identity import focused_application
-from katman.platform_capture import displays
+from layer_core.identity import focused_application
+from layer_core.platform_capture import displays
 
 
 def result(stdout='', returncode=0, stderr=''):
@@ -30,13 +30,13 @@ def run_factory(monitors, hyprland=None, failure=None):
 
 class MonitorInventory(unittest.TestCase):
     def test_explicit_portal_does_not_require_successful_direct_enumeration(self):
-        with patch.dict('os.environ',{},clear=True),patch('katman.platform_capture.subprocess.run',return_value=subprocess.CompletedProcess([],1,'','Direct output discovery unavailable')):
+        with patch.dict('os.environ',{},clear=True),patch('layer_core.platform_capture.subprocess.run',return_value=subprocess.CompletedProcess([],1,'','Direct output discovery unavailable')):
             self.assertEqual(displays('synthetic-gsr',['portal'])[0]['name'],'portal')
 
     def test_parses_gsr_monitors_into_horizontal_synthetic_layout(self):
         monitors = 'SYNTH-LEFT|1920x1080\nnot a monitor line\nSYNTH-RIGHT|1280x720\n'
         with patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-             patch('katman.platform_capture.subprocess.run', return_value=result(monitors)) as run:
+             patch('layer_core.platform_capture.subprocess.run', return_value=result(monitors)) as run:
             items = displays('synthetic-gsr')
         self.assertEqual(items, [
             dict(name='SYNTH-LEFT', label='SYNTH-LEFT', x=0, y=0, width=1920, height=1080,
@@ -56,7 +56,7 @@ class MonitorInventory(unittest.TestCase):
              'scale': 2, 'transform': 1, 'description': 'Synthetic Display B'},
         ]
         with patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': 'synthetic-signature'}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    side_effect=run_factory(gsr, hyprland)) as run:
             items = displays('synthetic-gsr')
         self.assertEqual(run.call_count, 2)
@@ -76,7 +76,7 @@ class MonitorInventory(unittest.TestCase):
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), \
                  patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': 'synthetic-signature'}), \
-                 patch('katman.platform_capture.subprocess.run',
+                 patch('layer_core.platform_capture.subprocess.run',
                        side_effect=run_factory(gsr, failure=failure)):
                 items = displays('synthetic-gsr')
             self.assertEqual(items, [dict(
@@ -85,7 +85,7 @@ class MonitorInventory(unittest.TestCase):
 
     def test_explicit_portal_target_is_allowed_when_inventory_is_empty(self):
         with patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-             patch('katman.platform_capture.subprocess.run', return_value=result('')) as run:
+             patch('layer_core.platform_capture.subprocess.run', return_value=result('')) as run:
             items = displays('synthetic-gsr', ['portal'])
         self.assertEqual(items, [dict(
             name='portal', label='GSR portal selection', x=0, y=0, width=0, height=0,
@@ -95,7 +95,7 @@ class MonitorInventory(unittest.TestCase):
 
     def test_unknown_target_is_rejected(self):
         with patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-             patch('katman.platform_capture.subprocess.run',
+             patch('layer_core.platform_capture.subprocess.run',
                    return_value=result('SYNTH-A|1920x1080\n')):
             with self.assertRaisesRegex(
                     RuntimeError,
@@ -106,7 +106,7 @@ class MonitorInventory(unittest.TestCase):
         for targets in (None, []):
             with self.subTest(targets=targets), \
                  patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-                 patch('katman.platform_capture.subprocess.run', return_value=result('')):
+                 patch('layer_core.platform_capture.subprocess.run', return_value=result('')):
                 with self.assertRaisesRegex(
                         RuntimeError,
                         r'GSR found no capture outputs.*capture_targets=\["portal"\]'):
@@ -115,7 +115,7 @@ class MonitorInventory(unittest.TestCase):
     def test_known_target_selects_only_that_monitor(self):
         gsr = 'SYNTH-A|1920x1080\nSYNTH-B|1280x720\n'
         with patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-             patch('katman.platform_capture.subprocess.run', return_value=result(gsr)):
+             patch('layer_core.platform_capture.subprocess.run', return_value=result(gsr)):
             items = displays('synthetic-gsr', ['SYNTH-B'])
         self.assertEqual([item['name'] for item in items], ['SYNTH-B'])
         self.assertEqual(items[0]['layout_provider'], 'synthetic')
@@ -125,7 +125,7 @@ class MonitorInventory(unittest.TestCase):
         for target in ('focused', '1', '/dev/video42'):
             with self.subTest(target=target), \
                  patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-                 patch('katman.platform_capture.subprocess.run',
+                 patch('layer_core.platform_capture.subprocess.run',
                        return_value=result('SYNTH-A|1920x1080\n')):
                 items = displays('synthetic-gsr', [target])
             self.assertEqual(items, [dict(
@@ -140,9 +140,9 @@ class ApplicationIdentity(unittest.TestCase):
             cache.write_text(json.dumps({'application': 'SyntheticStale'}))
             for pid in (None, 4242):
                 with self.subTest(pid=pid), \
-                     patch('katman.identity.CACHE', Path(directory)), \
+                     patch('layer_core.identity.CACHE', Path(directory)), \
                      patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': ''}), \
-                     patch('katman.identity.subprocess.check_output') as check_output:
+                     patch('layer_core.identity.subprocess.check_output') as check_output:
                     self.assertEqual(focused_application(pid=pid), 'Desktop')
                     check_output.assert_not_called()
             self.assertEqual(json.loads(cache.read_text()),

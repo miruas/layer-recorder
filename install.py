@@ -76,8 +76,8 @@ def main():
         for file in files+[dropin]:
             file.unlink(missing_ok=True)
         systemctl('daemon-reload');print('Layer installation links removed. Projects and settings are preserved.');return
-    from katman.configuration import profile,validate_config
-    from katman.common import atomic_json
+    from layer_core.configuration import profile,validate_config
+    from layer_core.common import atomic_json
     # Refuse unrelated pre-existing integrations rather than overwrite them.
     for file in files:
         if file.exists() and not owned(file):parser.error('An existing installation owns '+str(file)+'. Use a separate account or remove its links before installing this checkout.')
@@ -95,7 +95,7 @@ def main():
     launcher='#!/bin/sh\n# Layer launcher\nexport LAYER_PYTHON='+shlex.quote(interpreter)+'\nexec '+shlex.quote(launch)+' "$@"\n'
     write(files[0],launcher,True);write(files[1],launcher,True)
     desktop_exec = 'env ' + desktop_quote('LAYER_PYTHON=' + interpreter) + ' ' + desktop_quote(launch)
-    write(files[2],f'[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent-source recording and editing\nExec={desktop_exec} ui %f\nIcon={ROOT}/katman/assets/katman.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
+    write(files[2],f'[Desktop Entry]\nType=Application\nName=Layer\nComment=Independent-source recording and editing\nExec={desktop_exec} ui %f\nIcon={ROOT}/layer_core/assets/layer.svg\nTerminal=false\nCategories=AudioVideo;Recorder;Video;\nMimeType=application/x-katman-project;\nStartupWMClass=io.github.miruas.Layer\n')
     write(files[3],'<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="application/x-katman-project"><comment>Layer recording project</comment><glob pattern="*.katman"/></mime-type></mime-info>\n')
     write(unit,f'''[Unit]
 Description=Layer multi-source recording service
@@ -107,7 +107,7 @@ Requisite=graphical-session.target
 Type=simple
 Environment={systemd_quote('PYTHONPATH='+str(ROOT))}
 Environment={systemd_quote('PATH='+str(ROOT/'bin')+':'+str(bin_dir)+':/usr/local/bin:/usr/bin:/bin')}
-ExecStart={systemd_quote(interpreter)} -m katman.daemon
+ExecStart={systemd_quote(interpreter)} -m layer_core.daemon
 WorkingDirectory={systemd_quote(ROOT)}
 Restart=on-failure
 RestartSec=3
@@ -134,7 +134,7 @@ WantedBy=graphical-session.target
         result=systemctl('start','katman.service')
         if result.returncode:
             env=os.environ.copy();env['PYTHONPATH']=str(ROOT)
-            subprocess.run([interpreter,'-m','katman','autostart'],env=env,cwd=ROOT,check=True,timeout=30)
+            subprocess.run([interpreter,'-m','layer_core','autostart'],env=env,cwd=ROOT,check=True,timeout=30)
     for command,path in [('update-desktop-database',data/'applications'),('update-mime-database',data/'mime')]:
         if __import__('shutil').which(command):subprocess.run([command,str(path)],capture_output=True)
     print('Layer installed. Open Layer from your app menu or run ~/.local/bin/layer ui.')

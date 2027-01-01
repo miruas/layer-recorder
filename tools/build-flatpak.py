@@ -432,8 +432,8 @@ def build_script(args: argparse.Namespace, paths: dict[str, Path | str], version
         "export PATH=\"/usr/lib/sdk/rust-stable/bin:$PATH\"",
         "",
         "mkdir -p \"$LAYER_CARGO_HOME\" \"$LAYER_CARGO_TARGET\" \"$LAYER_PIP_CACHE\" \"$LAYER_STAGE\"",
-        "rm -rf \"$LAYER_STAGE/katman\" \"$LAYER_STAGE/bin\" \"$LAYER_STAGE/overlay\" \"$LAYER_STAGE/python\" /app/libexec /app/bin/layer",
-        "mkdir -p \"$LAYER_STAGE/katman\" \"$LAYER_STAGE/bin\" \"$LAYER_STAGE/overlay\" \"$LAYER_STAGE/python\"",
+        "rm -rf \"$LAYER_STAGE/katman\" \"$LAYER_STAGE/layer_core\" \"$LAYER_STAGE/bin\" \"$LAYER_STAGE/overlay\" \"$LAYER_STAGE/python\" /app/libexec /app/bin/layer",
+        "mkdir -p \"$LAYER_STAGE/layer_core\" \"$LAYER_STAGE/bin\" \"$LAYER_STAGE/overlay\" \"$LAYER_STAGE/python\"",
         "",
         "# Locked Rust editor and capture supervisor.  The source root is already",
         "# /run/layer-src, so no checkout or home path is compiled into either ELF.",
@@ -501,9 +501,9 @@ def build_script(args: argparse.Namespace, paths: dict[str, Path | str], version
         "# opaque wheel codec/BLAS stacks or a stricter CPU baseline.",
         "python3 \"$LAYER_SRC/tools/build-flatpak-python.py\"",
         "python3 \"$LAYER_SRC/tools/build-flatpak-opencv.py\"",
-        "cp -a \"$LAYER_SRC/katman/.\" \"$LAYER_STAGE/katman/\"",
-        "find \"$LAYER_STAGE/katman\" -type d -name __pycache__ -prune -exec rm -rf {} +",
-        "find \"$LAYER_STAGE/katman\" -type f -name '*.pyc' -delete",
+        "cp -a \"$LAYER_SRC/layer_core/.\" \"$LAYER_STAGE/layer_core/\"",
+        "find \"$LAYER_STAGE/layer_core\" -type d -name __pycache__ -prune -exec rm -rf {} +",
+        "find \"$LAYER_STAGE/layer_core\" -type f -name '*.pyc' -delete",
         "",
         "# Optional externally built helpers.  This hook only stages files; root-side",
         "# KMS installation and permission changes stay outside the Flatpak build.",
@@ -569,7 +569,7 @@ if [ -z "${LAYER_GSR_CONFIG:-}" ]; then
         if [ -f "$candidate" ]; then export LAYER_GSR_CONFIG="$candidate"; break; fi
     done
 fi
-exec "$LAYER_PYTHON" -m katman "$@"
+exec "$LAYER_PYTHON" -m layer_core "$@"
 """
 
 
@@ -595,7 +595,7 @@ def stage_static(args: argparse.Namespace, paths: dict[str, Path | str], version
     shutil.copy2(PACKAGING / "io.github.miruas.Layer.desktop", app / "share/applications/io.github.miruas.Layer.desktop")
     shutil.copy2(PACKAGING / "io.github.miruas.Layer.metainfo.xml", app / "share/metainfo/io.github.miruas.Layer.metainfo.xml")
     shutil.copy2(PACKAGING / "io.github.miruas.Layer.mime.xml", app / "share/mime/packages/io.github.miruas.Layer.mime.xml")
-    shutil.copy2(ROOT / "katman" / "assets" / "katman.svg", app / "share/icons/hicolor/scalable/apps/io.github.miruas.Layer.svg")
+    shutil.copy2(ROOT / "layer_core" / "assets" / "layer.svg", app / "share/icons/hicolor/scalable/apps/io.github.miruas.Layer.svg")
 
     license_root = app / "share/licenses/io.github.miruas.Layer"
     for name in ("LICENSE", "NOTICE.md", "UPSTREAM.md"):
@@ -770,7 +770,7 @@ def validate_stage(args: argparse.Namespace, paths: dict[str, Path | str]) -> No
         "lib/layer-recorder/bin/gsr-cli",
         "lib/layer-recorder/bin/gsr-kms-server",
         "lib/layer-recorder/overlay/bin/gsr-ui",
-        "lib/layer-recorder/katman/__main__.py",
+        "lib/layer-recorder/layer_core/__main__.py",
         "lib/layer-recorder/python/PIL",
         "lib/layer-recorder/python/numpy",
         "lib/layer-recorder/python/cv2",
@@ -791,7 +791,7 @@ def validate_stage(args: argparse.Namespace, paths: dict[str, Path | str]) -> No
     # vendor paths and are replaced at runtime by /app/lib/layer-recorder/python.
     markers = [str(ROOT).encode(), str(Path.home()).encode()]
     markers = [marker for marker in markers if len(marker) > 4]
-    for relative in ("lib/layer-recorder/katman", "lib/layer-recorder/bin", "lib/layer-recorder/overlay", "libexec", "bin", "lib/layer-recorder/speech", "lib/layer-recorder/python/cv2"):
+    for relative in ("lib/layer-recorder/layer_core", "lib/layer-recorder/bin", "lib/layer-recorder/overlay", "libexec", "bin", "lib/layer-recorder/speech", "lib/layer-recorder/python/cv2"):
         base = app / relative
         if not base.exists():
             continue

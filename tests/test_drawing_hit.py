@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import math
 import unittest
-from katman.editing import stroke_hit
+from layer_core.editing import stroke_hit
 
 class EraserGeometry(unittest.TestCase):
     def test_line_and_sparse_pen_midpoints(self):

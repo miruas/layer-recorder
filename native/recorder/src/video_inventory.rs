@@ -14,7 +14,7 @@ impl Inventory {
         let (results, rx) = mpsc::channel();
         let root = root.to_path_buf();
         thread::spawn(move || {
-            let mut platform = match Platform::module(&root, "katman.display_inventory") {
+            let mut platform = match Platform::module(&root, "layer_core.display_inventory") {
                 Ok(value) => value,
                 Err(error) => { let _ = results.send(Err(format!("{error:#}"))); return; }
             };

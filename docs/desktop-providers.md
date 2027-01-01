@@ -57,7 +57,7 @@ name has been recorded for the current provider, the truthful result is
 
 ## Provider report
 
-`desktop_integrations()` in `katman.identity` and `katman.platform_capture`
+`desktop_integrations()` in `layer_core.identity` and `layer_core.platform_capture`
 returns the same report without running external commands:
 
 ```json

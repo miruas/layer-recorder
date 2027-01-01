@@ -55,6 +55,7 @@ class UserInstallation(unittest.TestCase):
                 self.assertIn(command+' autostart', startup)
                 desktop = (data/'applications/katman.desktop').read_text()
                 self.assertIn(command+' ui %f', desktop)
+                self.assertIn("Icon="+str(source/"layer_core/assets/layer.svg"), desktop)
                 self.assertIn('Terminal=false', startup)
                 self.assertIn('NoDisplay=true', startup)
                 settings = config/'katman/settings.json'
@@ -121,3 +122,4 @@ class BundledRecorderPath(unittest.TestCase):
             expected = 'Environment='+installer.systemd_quote('PATH='+str(source/'bin')+':'+str(home/'.local/bin')+':/usr/local/bin:/usr/bin:/bin')
             self.assertIn(expected, (config/'systemd/user/gsr-ui.service.d/layer.conf').read_text())
             self.assertIn(expected, (config/'systemd/user/katman.service').read_text())
+            self.assertIn("-m layer_core.daemon", (config/"systemd/user/katman.service").read_text())

@@ -6,10 +6,10 @@ import subprocess
 import unittest
 from pathlib import Path
 import test_export
-from katman.common import atomic_json,probe
-from katman.export import export_project,sections_for
-from katman.editing import import_recording,join_next
-from katman.identity import application_label
+from layer_core.common import atomic_json,probe
+from layer_core.export import export_project,sections_for
+from layer_core.editing import import_recording,join_next
+from layer_core.identity import application_label
 
 
 class EditingIntegration(unittest.TestCase):

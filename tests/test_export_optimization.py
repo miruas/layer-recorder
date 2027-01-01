@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 import unittest
 from PIL import Image
-from katman.common import atomic_json
-from katman.studio_model import from_project
-from katman.studio_render import compile_graph,export_studio,video_encoder_options
+from layer_core.common import atomic_json
+from layer_core.studio_model import from_project
+from layer_core.studio_render import compile_graph,export_studio,video_encoder_options
 
 
 class ExportOptimization(unittest.TestCase):

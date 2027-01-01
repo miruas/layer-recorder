@@ -33,8 +33,8 @@ def main():
         env=os.environ.copy();env.update(XDG_RUNTIME_DIR=str(runtime),XDG_CONFIG_HOME=str(root/'config'),XDG_CACHE_HOME=str(root/'cache'),LAYER_CONFIG=str(root/'settings.json'))
         if env.get('WAYLAND_DISPLAY') and not os.path.isabs(env['WAYLAND_DISPLAY']):env['WAYLAND_DISPLAY']=str(Path(os.environ['XDG_RUNTIME_DIR'])/env['WAYLAND_DISPLAY'])
         os.environ.update({key:env[key] for key in ('XDG_RUNTIME_DIR','XDG_CONFIG_HOME','XDG_CACHE_HOME','LAYER_CONFIG')})
-        from katman.studio_model import from_project
-        from katman.studio_render import export_studio
+        from layer_core.studio_model import from_project
+        from layer_core.studio_render import export_studio
         Path(env['LAYER_CONFIG']).write_text(json.dumps({'library':str(root/'recordings'),'gsr_preferences':False,'preview_resolution':'native','preview_fps':'source'}))
         for index,(width,height,fps) in enumerate([(640,360,60),(360,640,120)]):
             subprocess.run(['ffmpeg','-hide_banner','-v','error','-f','lavfi','-i',f'testsrc2=s={width}x{height}:r={fps}:d=1','-c:v','ffv1','-threads','2',str(media/f'{index}.mkv')],check=True)

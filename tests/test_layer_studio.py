@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman import studio_service, ui
+from layer_core import studio_service, ui
 
 
 class LayerStudio(unittest.TestCase):

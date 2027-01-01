@@ -122,7 +122,7 @@ impl Playback {
             std::env::split_paths(&std::env::var_os("PYTHONPATH").unwrap_or_default()),
         ))?;
         let mut child = Command::new(python)
-            .args(["-m", "katman.preview_stream"])
+            .args(["-m", "layer_core.preview_stream"])
             .current_dir(root)
             .env("PYTHONPATH", python_path)
             .process_group(0)

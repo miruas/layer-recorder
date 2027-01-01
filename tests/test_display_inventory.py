@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from katman.configuration import profile
-from katman.display_inventory import display_inventory
+from layer_core.configuration import profile
+from layer_core.display_inventory import display_inventory
 
 
 INFO = {'vendor': 'amd', 'codecs': ['h264']}
@@ -28,8 +28,8 @@ def config(targets=None, vendor='amd'):
 class StaticSources(unittest.TestCase):
     def test_portal_window_and_camera_are_static_and_never_probed(self):
         targets = ['portal', 'focused', '42', '/dev/video7']
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays') as probe:
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays') as probe:
             result = display_inventory('/synthetic/root', config(targets))
         probe.assert_not_called()
         self.assertTrue(result['ok'])
@@ -48,8 +48,8 @@ class StaticSources(unittest.TestCase):
                              for arg in track['command']))
 
     def test_explicit_static_source_is_never_rediscovered_on_a_timer(self):
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays',
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays',
                    side_effect=AssertionError('discovery must not run')):
             first = display_inventory('/synthetic/root', config(['portal']))
             second = display_inventory('/synthetic/root', config(['portal']))
@@ -62,9 +62,9 @@ class ProbeOutcomes(unittest.TestCase):
         empty = RuntimeError('GSR found no capture outputs. Configure '
                              'capture_targets=["portal"] to request an explicit '
                              'portal selection.')
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays', side_effect=empty), \
-             patch('katman.display_inventory._no_active_hardware',
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays', side_effect=empty), \
+             patch('layer_core.display_inventory._no_active_hardware',
                    return_value=True):
             result = display_inventory('/synthetic/root', config())
         self.assertTrue(result['ok'])
@@ -75,9 +75,9 @@ class ProbeOutcomes(unittest.TestCase):
 
     def test_empty_inventory_with_active_hardware_is_explicit(self):
         empty = RuntimeError('GSR found no capture outputs.')
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays', side_effect=empty), \
-             patch('katman.display_inventory._no_active_hardware',
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays', side_effect=empty), \
+             patch('layer_core.display_inventory._no_active_hardware',
                    return_value=False):
             result = display_inventory('/synthetic/root', config())
         self.assertFalse(result['ok'])
@@ -87,8 +87,8 @@ class ProbeOutcomes(unittest.TestCase):
 
     def test_probe_exception_is_transient_and_returns_no_tracks(self):
         timeout = subprocess.TimeoutExpired(['synthetic-gsr'], 15)
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays', side_effect=timeout):
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays', side_effect=timeout):
             result = display_inventory('/synthetic/root', config())
         self.assertFalse(result['ok'])
         self.assertTrue(result['transient'])
@@ -98,7 +98,7 @@ class ProbeOutcomes(unittest.TestCase):
         self.assertFalse(result['poll'])
 
     def test_capability_exception_is_reported_not_raised(self):
-        with patch('katman.display_inventory.gsr_info',
+        with patch('layer_core.display_inventory.gsr_info',
                    side_effect=OSError('synthetic GSR disappeared')):
             result = display_inventory('/synthetic/root', config())
         self.assertFalse(result['ok'])
@@ -106,10 +106,10 @@ class ProbeOutcomes(unittest.TestCase):
         self.assertEqual(result['reason'], 'capability-failed')
 
     def test_configured_display_disconnect_is_a_successful_empty_plan(self):
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays',
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays',
                    return_value=[monitor('HDMI-A-1')]), \
-             patch('katman.display_inventory._no_active_hardware',
+             patch('layer_core.display_inventory._no_active_hardware',
                    return_value=False):
             result = display_inventory('/synthetic/root', config(['DP-1']))
         self.assertTrue(result['ok'])
@@ -122,8 +122,8 @@ class ProbeOutcomes(unittest.TestCase):
 class VideoPlan(unittest.TestCase):
     def test_builds_video_only_independent_tracks_from_gsr_inventory(self):
         items = [monitor('DP-1'), monitor('DP-2', 1280, 720, 1920)]
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays',
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays',
                    return_value=items) as probe:
             result = display_inventory('/synthetic/root', config())
         probe.assert_called_once_with('synthetic-gsr',include_capture_mode=True)
@@ -144,8 +144,8 @@ class VideoPlan(unittest.TestCase):
 
     def test_configured_target_filter_keeps_only_selected_displays(self):
         items = [monitor('DP-1'), monitor('DP-2', 1280, 720, 1920)]
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays', return_value=items):
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays', return_value=items):
             result = display_inventory('/synthetic/root', config(['DP-2']))
         self.assertEqual([track['key'] for track in result['tracks']],
                          ['display:DP-2'])
@@ -153,8 +153,8 @@ class VideoPlan(unittest.TestCase):
 
     def test_one_missing_configured_display_does_not_hide_the_others(self):
         items = [monitor('DP-2', 1280, 720, 1920)]
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays', return_value=items):
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays', return_value=items):
             result = display_inventory('/synthetic/root',
                                        config(['DP-1', 'DP-2']))
         self.assertTrue(result['ok'])
@@ -165,8 +165,8 @@ class VideoPlan(unittest.TestCase):
 
     def test_plan_failure_returns_no_partial_tracks(self):
         info = dict(INFO, vendor='amd')
-        with patch('katman.display_inventory.gsr_info', return_value=info), \
-             patch('katman.display_inventory.displays',
+        with patch('layer_core.display_inventory.gsr_info', return_value=info), \
+             patch('layer_core.display_inventory.displays',
                    return_value=[monitor('DP-1')]):
             result = display_inventory('/synthetic/root',
                                        config(vendor='nvidia'))
@@ -178,8 +178,8 @@ class VideoPlan(unittest.TestCase):
 
     def test_mixed_static_and_monitor_targets_are_explicit_and_not_polled(self):
         items = [monitor('DP-1')]
-        with patch('katman.display_inventory.gsr_info', return_value=INFO), \
-             patch('katman.display_inventory.displays',
+        with patch('layer_core.display_inventory.gsr_info', return_value=INFO), \
+             patch('layer_core.display_inventory.displays',
                    return_value=items) as probe:
             result = display_inventory('/synthetic/root',
                                        config(['DP-1', 'portal']))
@@ -193,7 +193,7 @@ class VideoPlan(unittest.TestCase):
 
 class HardwareDetection(unittest.TestCase):
     def test_connected_and_disconnected_drm_connectors_are_distinguished(self):
-        from katman import display_inventory as module
+        from layer_core import display_inventory as module
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             connector = root / 'card0-DP-1' / 'status'
@@ -215,7 +215,7 @@ class BackgroundGeometry(unittest.TestCase):
     def test_background_probe_keeps_last_good_placement_when_optional_adapter_fails(self):
         import io,json,copy
         from contextlib import redirect_stdout
-        from katman.display_inventory import main
+        from layer_core.display_inventory import main
         previous=dict(name='DP-1',x=-1920,y=20,width=1920,height=1080,logical_width=1280,logical_height=720,
                       capture_width=1920,capture_height=1080,layout_provider='sway')
         meta=dict(previous,x=0,y=0,logical_width=1920,logical_height=1080,layout_provider='synthetic')
@@ -224,7 +224,7 @@ class BackgroundGeometry(unittest.TestCase):
             current=dict(meta,capture_width=2560) if changed else dict(meta)
             result={'ok':True,'tracks':[{'meta':current}]}
             output=io.StringIO()
-            with patch('sys.stdin',io.StringIO(json.dumps(request)+'\n')),patch('katman.display_inventory.display_inventory',return_value=copy.deepcopy(result)),redirect_stdout(output):main()
+            with patch('sys.stdin',io.StringIO(json.dumps(request)+'\n')),patch('layer_core.display_inventory.display_inventory',return_value=copy.deepcopy(result)),redirect_stdout(output):main()
             data=json.loads(output.getvalue())['data']['tracks'][0]['meta']
             self.assertEqual(data['layout_provider'],'synthetic' if changed else 'sway')
             self.assertEqual(data['x'],0 if changed else -1920)

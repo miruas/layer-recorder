@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-from katman import overlay_control
+from layer_core import overlay_control
 
 
 class OverlayControl(unittest.TestCase):

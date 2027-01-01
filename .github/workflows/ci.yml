@@ -76,11 +76,11 @@ jobs:
       - name: Validate all GPU configuration profiles
         run: |
           for profile in auto nvidia amd intel; do
-            LAYER_CONFIG="examples/config.$profile.json" python -m katman config validate
+            LAYER_CONFIG="examples/config.$profile.json" python -m layer_core config validate
           done
       - name: Compile and test
         run: |
-          python -m compileall -q katman tools install.py
+          python -m compileall -q layer_core tools install.py
           python -m unittest discover -s tests -v
       - name: Build source and wheel packages
         run: python -m build

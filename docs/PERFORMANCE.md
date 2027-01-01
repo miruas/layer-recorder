@@ -24,7 +24,7 @@ Four reusable RGBA8 framebuffer textures hold the underlay, composition and two 
 
 ## Playback
 
-Play launches `python3 -m katman.preview_stream` with the current model, a source snapshot, playback position and exact output size. The compositor sends packed RGBA frames directly to the native player. It does not encode an intermediate MP4 or render the entire timeline before displaying its first frame.
+Play launches `python3 -m layer_core.preview_stream` with the current model, a source snapshot, playback position and exact output size. The compositor sends packed RGBA frames directly to the native player. It does not encode an intermediate MP4 or render the entire timeline before displaying its first frame.
 
 The native player starts its playback clock when the first complete frame arrives. Preview cadence follows the source by default, up to 120 FPS; the preview controls also allow explicit 60 or 120 FPS scheduling. A higher selected cadence can repeat frames from a slower source and does not add captured motion detail. Playback continues through the remaining timeline; there is no implicit 30-second limit. Eligible playback decodes/composes its base without annotations, then applies the current GPU overlays at the displayed frame timestamp. Overlay-only edits keep that base decoder running. Other scenes retain the complete export compositor graph.
 

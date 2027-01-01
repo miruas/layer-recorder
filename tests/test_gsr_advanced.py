@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
-from katman.configuration import validate_config, validate_capture_advanced, validate_capture_target
-from katman.hardware import capture_command
-from katman.platform_capture import displays
-from katman.display_inventory import _selected_items
+from layer_core.configuration import validate_config, validate_capture_advanced, validate_capture_target
+from layer_core.hardware import capture_command
+from layer_core.platform_capture import displays
+from layer_core.display_inventory import _selected_items
 
 
 class AdvancedGsr(unittest.TestCase):
@@ -58,7 +58,7 @@ class AdvancedGsr(unittest.TestCase):
         self.assertEqual(validate_capture_target(target),target)
         for target in ('DP-1|DP-2','DP-1;output=x','DP-1;hflip=yes','DP-1;x=1;x=2','DP-1;\n'):
             with self.subTest(target=target),self.assertRaises(ValueError):validate_capture_target(target)
-        with patch('katman.platform_capture.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout='DP-1|1920x1080',stderr='')),patch('katman.platform_capture._enrich_geometry'):
+        with patch('layer_core.platform_capture.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout='DP-1|1920x1080',stderr='')),patch('layer_core.platform_capture._enrich_geometry'):
             item=displays('gsr',['DP-1;hflip=true'])[0]
         self.assertEqual(item['name'],'DP-1;hflip=true')
         selected,missing=_selected_items([{'name':'DP-1','width':1920}],['monitor:DP-1;hflip=true'],{})
@@ -72,7 +72,7 @@ class AdvancedGsr(unittest.TestCase):
 
 class AdvancedSchema(unittest.TestCase):
     def test_public_schema_covers_advanced_defaults_and_codecs(self):
-        from katman.configuration import DEFAULTS, CAPTURE_CODECS, ADVANCED_ENUMS, ADVANCED_BOOLS
+        from layer_core.configuration import DEFAULTS, CAPTURE_CODECS, ADVANCED_ENUMS, ADVANCED_BOOLS
         root=Path(__file__).resolve().parents[1]
         schema=json.loads((root/'examples/settings.schema.json').read_text())
         self.assertEqual(set(schema['properties']),set(DEFAULTS))
@@ -92,7 +92,7 @@ class AdvancedSchema(unittest.TestCase):
     def test_jsonschema_when_available(self):
         try:import jsonschema
         except ImportError:self.skipTest('jsonschema is not installed')
-        from katman.configuration import DEFAULTS
+        from layer_core.configuration import DEFAULTS
         root=Path(__file__).resolve().parents[1]
         schema=json.loads((root/'examples/settings.schema.json').read_text())
         jsonschema.Draft202012Validator.check_schema(schema)

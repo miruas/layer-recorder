@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from katman import export_queue as queue
+from layer_core import export_queue as queue
 
 
 class ExportQueue(unittest.TestCase):
