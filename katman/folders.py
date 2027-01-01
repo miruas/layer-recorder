@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Physical export destinations and the small, independent virtual folder index."""
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+
+from .common import atomic_json, load_project
+from .configuration import LAYOUTS, load_settings, validate_config
+
+LAYOUT_NAMES = ("One folder", "By app", "By date", "App / date")
+UNFILED = "No folder"
+
+
+def application(data):
+    name = data.get("application") or data.get("name")
+    if not isinstance(name, str):
+        return "Desktop"
+    name = re.sub(r'[\\/<>:"|?*\x00-\x1f]', '_', name).strip(' .')[:56]
+    if name.lower() in {"discord", "discordcanary", "discordptb", "com.discordapp.discord",
+                        "vesktop", "dev.vencord.vesktop"}:
+        return "Discord"
+    return name or "Desktop"
+
+
+def destination(project, config):
+    path = Path(project).expanduser().resolve()
+    if path.suffix == ".katman" or (path.is_dir() and (path / "project.katman").is_file()):
+        path, data = load_project(path)
+    else:
+        data = {"name": path.name if path.is_dir() else path.parent.name}
+    app = application(data)
+    try:
+        created = datetime.fromisoformat(data["created"])
+    except (KeyError, TypeError, ValueError):
+        created = datetime.fromtimestamp(path.stat().st_mtime)
+    folder = Path(config["exports"]).expanduser()
+    layout = config["export_layout"]
+    for part in {"flat": (), "application": (app,), "date": (created.date().isoformat(),),
+                 "application-date": (app, created.date().isoformat())}[layout]:
+        folder /= part
+        if folder.is_symlink():
+            raise ValueError("Export subfolder is a symbolic link.")
+    return {"folder": str(folder), "name": f"{app}_{created:%Y-%m-%d_%H-%M-%S}"}
+
+
+def default_output(project, config, *, audio=False):
+    dest = destination(project, config)
+    folder = Path(dest["folder"])
+    folder.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 10001):
+        suffix = "" if number == 1 else f"-{number}"
+        path = folder / (dest["name"] + suffix + (".m4a" if audio else ".mp4"))
+        if not os.path.lexists(path):
+            return str(path)
+    raise ValueError("Choose a different export name.")
+
+
+def reference(path, data):
+    identity = data.get("id")
+    if isinstance(identity, str) and identity:
+        return "id:" + identity
+    return "path:" + hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+
+
+def read_index(settings_file):
+    path = settings_file.with_name(settings_file.name + ".folders.json")
+    index = json.loads(path.read_text()) if path.exists() else {"folders": [], "items": {}}
+    if (not isinstance(index, dict) or not isinstance(index.get("folders"), list)
+            or not all(isinstance(x, str) for x in index["folders"])
+            or not isinstance(index.get("items"), dict)):
+        raise ValueError("Invalid Layer folder index.")
+    return path, index
+
+
+def update_setting(file, key, value):
+    values = json.loads(file.read_text()) if file.is_file() else {}
+    values[key] = value
+    validate_config(values)
+    atomic_json(file, values)
+
+
+def organize(settings_file, command):
+    key, value, target = json.loads(command)
+    if not all(isinstance(v, str) for v in (key, value, target)):
+        raise ValueError("Invalid folder operation.")
+    options = {"recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
+               "export_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
+               "group_by_app": {"Group by app": True, "Hide app groups": False},
+               "cover_frame": {"First frame": "first", "Last frame": "last"}}
+    if key in options:
+        return update_setting(settings_file, key, options[key][value])
+    path, index = read_index(settings_file)
+    folders, items = index["folders"], index["items"]
+    value = value.strip()
+    if key == "create":
+        if (not value or len(value) > 64 or any(ord(c) < 32 for c in value)
+                or value.casefold() in {f.casefold() for f in [UNFILED, *folders]}):
+            raise ValueError("Use a unique folder name of 1 to 64 characters.")
+        folders.append(value)
+    elif key == "remove" and value in folders:
+        if value in items.values():
+            raise ValueError("Remove recordings from this folder first.")
+        folders.remove(value)
+    elif key == "assign" and value in [UNFILED, *folders]:
+        library = Path(load_settings(settings_file)["library"]).expanduser().resolve()
+        project = Path(target).resolve(strict=True)
+        if not project.is_relative_to(library) or project.name != "project.katman":
+            raise ValueError("Choose a project from the current library.")
+        _, data = load_project(project)
+        ref = reference(project, data)
+        if value == UNFILED:
+            items.pop(ref, None)
+        else:
+            items[ref] = value
+    else:
+        raise ValueError("Unknown virtual folder.")
+    atomic_json(path, index)

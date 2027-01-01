@@ -9,12 +9,26 @@ ROOT=Path(__file__).resolve().parent.parent
 def run(*args,cwd=None,env=None):subprocess.run([str(a) for a in args],cwd=cwd,env=env,check=True)
 
 
-def upgrade_editor_patch(source, patch):
-    """Update the released 0.8.0 patch without resetting the user's checkout."""
-    previous = subprocess.run(
-        ["git", "show", "v0.8.0:patches/concat-layer.patch"], cwd=ROOT, capture_output=True)
-    if hashlib.sha256(previous.stdout).hexdigest() != "7d9253492e292a0598fc0e63c9559f5f45be7589320c49c6f670e53949bcd248":
-        raise SystemExit("Cannot verify the old editor patch. Preserve local edits and prepare a fresh Concat checkout.")
+def upgrade_cached_patch(source, patch):
+    """Recognize an older released patch and keep any unrelated local edits."""
+    known = {
+        "concat-layer.patch": [
+            ("v0.8.1", "d887d89ee8c719ee1b5fc1b2a36a6b7bb57e66d1a9c197c510d87077181cff59"),
+            ("v0.8.0", "7d9253492e292a0598fc0e63c9559f5f45be7589320c49c6f670e53949bcd248"),
+        ],
+        "gsr-ui-layer.patch": [
+            ("v0.8.1", "1b5ba420fc9c200595627cb103f4484834147e8e552fb2313b9dfd55538e71bc"),
+        ],
+    }
+    for tag, digest in known.get(patch.name, []):
+        previous = subprocess.run(["git", "show", f"{tag}:patches/{patch.name}"],
+                                  cwd=ROOT, capture_output=True)
+        if hashlib.sha256(previous.stdout).hexdigest() == digest and subprocess.run(
+                ["git", "apply", "--reverse", "--check", "-"], input=previous.stdout,
+                cwd=source, capture_output=True).returncode == 0:
+            break
+    else:
+        raise SystemExit(f"Unknown cached patch. Preserve local changes and prepare a fresh checkout: {source}")
     # Build the transition in a private index. Git applies it atomically and
     # leaves conflicting local changes and the real index untouched.
     with tempfile.TemporaryDirectory() as tmp:
@@ -51,7 +65,7 @@ def layer_editor(prepare_only):
         if subprocess.run(["git", "apply", "--check", patch], cwd=source, capture_output=True).returncode == 0:
             run("git", "apply", patch, cwd=source)
         elif (source / ".git").exists():
-            upgrade_editor_patch(source, patch)
+            upgrade_cached_patch(source, patch)
         else:
             raise SystemExit(f"The editor snapshot does not match the Layer patch: {source}")
     if prepare_only:
@@ -128,7 +142,7 @@ def main():
             revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=source,text=True).strip()
             if revision!=spec['revision']:raise SystemExit('Helper checkout has the wrong pinned revision: '+str(source))
             if patch and subprocess.run(['git','apply','--reverse','--check',str(patch)],cwd=source,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
-                raise SystemExit('The cached helper does not contain the current Layer patch. Preserve any manual changes, remove only '+str(workspace)+', and rebuild.')
+                upgrade_cached_patch(source, patch)
         else:
             snapshot=source/'.layer-source.json'
             metadata=json.loads(snapshot.read_text()) if snapshot.is_file() else {}

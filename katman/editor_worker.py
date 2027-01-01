@@ -347,8 +347,14 @@ def _batch_export(payload, progress, cancel):
     if not isinstance(paths,list) or not paths or any(not isinstance(path,str) for path in paths):
         raise ValueError('Select at least one recording for batch export.')
     output=Path(payload.get('output_directory','')).expanduser()
-    if not str(payload.get('output_directory','')).strip():raise ValueError('Choose an export folder.')
-    output.mkdir(parents=True,exist_ok=True)
+    automatic = payload.get('automatic') is True
+    if automatic:
+        from .folders import destination as export_destination
+        from .configuration import load_settings
+        from .common import SETTINGS_FILE
+        config = load_settings(SETTINGS_FILE)
+    elif not str(payload.get('output_directory','')).strip():
+        raise ValueError('Choose an export folder.')
     options=copy.deepcopy(payload.get('options') or {})
     if not isinstance(options,dict):raise ValueError('Export options must be an object.')
     files=[];skipped=[]
@@ -359,6 +365,9 @@ def _batch_export(payload, progress, cancel):
         name=re.sub(r'[^\w .-]+','_',str(project.get('name') or 'Recording')).strip(' .')[:80] or 'Recording'
         date=re.sub(r'[^0-9T-]','-',str(project.get('created') or path.parent.name))[:30]
         token=hashlib.sha256(str(path).encode()).hexdigest()[:8]
+        if automatic:
+            output = Path(export_destination(path, config)["folder"])
+        output.mkdir(parents=True, exist_ok=True)
         destination=output/(name+'-'+date+'-'+token+('.m4a' if options.get('audio_only') else '.mp4'))
         if destination.exists():
             skipped.append(str(destination))

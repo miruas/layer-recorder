@@ -32,6 +32,25 @@ Replay by itself keeps recent segments in RAM. The estimate includes a six-secon
 
 The recorder checks the bytes written and syncs the file and directory before removing the RAM copy. Slow storage may temporarily increase RAM usage. Keep enough space for the recording cache and the final project. The active segment is still in memory until it closes.
 
+## Recording folders, exports and covers
+
+Choose **Folders…** in the recording archive. The two **Choose…** buttons set the recording library and the default export directory separately. The layout menus apply to future files. Changing the library switches which projects are shown without moving existing files.
+
+| Layout | New recording | Default export |
+| --- | --- | --- |
+| One folder | `<session>/project.katman` | `<clip>.mp4` |
+| By app | `Discord/<session>/project.katman` | `Discord/<clip>.mp4` |
+| By date | `2026-12-31/<session>/project.katman` | `2026-12-31/<clip>.mp4` |
+| App / date | `Discord/2026-12-31/<session>/project.katman` | `Discord/2026-12-31/<clip>.mp4` |
+
+Each recording keeps its project and media together. The editor suggests a name and destination when you open a project. **Browse** overrides the folder for that session. The command `layer export /path/to/project.katman` also uses the configured destination. Pass `--output` for an explicit filename.
+
+**Group by app** filters existing projects by the application stored at capture, independently of disk layout. **Desktop** is the fallback when the desktop cannot identify the application.
+
+To organize clips without moving media, enter a virtual folder name and click **Create**. Choose the folder on a recording row. Use **All recordings** to switch groups or **No folder** on the row to clear its assignment. Select an empty folder to remove it. Layer stores references in `settings.json.folders.json` beside the settings file.
+
+**List with covers** loads previews for visible rows. Choose **First frame** or **Last frame** under **Folders…**. Layer stores small JPEGs in its cache, separate from the original media.
+
 ## Edit in the Layer window
 
 Search the archive by name or date. For example, `ranked 2026-12` finds matching recordings from December 2026. Choose **List with covers** for thumbnails or **Compact list** to fit more rows on screen.

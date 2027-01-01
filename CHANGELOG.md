@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.2
+
+- Set separate locations and folder layouts for recordings and exports. Use the export default or browse to another destination.
+- Filter recordings by application and assign projects to virtual folders without moving media.
+- Choose first or last frame covers. The archive generates small JPEGs as you scroll.
+- Configure Layer from Alt+Z and see video size and RAM estimates for the selected recording settings.
+- Write closed recording segments in the background and verify disk writes before releasing RAM. Concurrent replay can use the same files.
+
 ## 0.8.1
 
 - Open compatible recordings in Quick trim, scrub with a time preview and cut with I or O. Use Undo or switch to the advanced timeline for track edits.

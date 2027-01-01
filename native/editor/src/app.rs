@@ -1714,6 +1714,7 @@ impl Studio {
         if self.export_open {
             let mut open = true;
             let mut choose = false;
+            let mut automatic = false;
             egui::Window::new("Export recording")
                 .open(&mut open)
                 .default_width(480.)
@@ -1777,9 +1778,10 @@ impl Studio {
                     ui.add_enabled_ui(!self.export_codec.ends_with("_vaapi"),|ui|{ui.horizontal(|ui|{ui.label("Encoding speed");egui::ComboBox::from_id_salt("export-speed").selected_text(match self.export_preset.as_str(){"ultrafast"=>"Fastest","slow"=>"Better compression",_=>"Balanced"}).show_ui(ui,|ui|{for(label,value)in[("Fastest","ultrafast"),("Balanced","fast"),("Better compression","slow")]{ui.selectable_value(&mut self.export_preset,value.into(),label);}});});});});
                     ui.checkbox(&mut self.export_audio, "Audio only");
                     ui.add_space(12.);
-                    if button(ui, "Choose destination…", true).clicked() {
-                        choose = true;
-                    }
+                    ui.horizontal(|ui| {
+                        automatic = button(ui, "Export to default folder", true).clicked();
+                        choose = button(ui, "Choose destination…", false).clicked();
+                    });
                     if self.batch_mode{ui.label(format!("{} selected recordings · existing exports are skipped",self.batch_selected.len()));}
                     ui.label(
                         RichText::new("Original recording files are preserved.")
@@ -1788,7 +1790,18 @@ impl Studio {
                     );
                 });
             self.export_open = open;
-            if choose {
+            if automatic {
+                if self.batch_mode {
+                    let paths: Vec<_> = self.batch_selected.iter().cloned().collect();
+                    self.progress = 0.;
+                    self.jobs.start_after(&self.root, "batch_export",
+                        json!({"paths":paths, "automatic":true, "options":self.export_options(false)}),
+                        self.saver.barrier_all(paths));
+                } else {
+                    self.media_job("export", json!({"automatic":true, "options":self.export_options(true)}));
+                }
+                self.export_open = false;
+            } else if choose {
                 self.choose(if self.batch_mode{"batch_export"}else{"export"}, true);
             }
         }

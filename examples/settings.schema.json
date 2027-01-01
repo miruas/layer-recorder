@@ -8,6 +8,11 @@
       "type": "string",
       "default": "~/Videos/Layer"
     },
+    "exports": {"type": "string", "default": "~/Videos/Layer Exports", "pattern": "^(/|~/)"},
+    "recording_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "application"},
+    "export_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "flat"},
+    "group_by_app": {"type": "boolean", "default": true},
+    "cover_frame": {"type": "string", "enum": ["first", "last"], "default": "first"},
     "fps": {
       "type": "integer",
       "default": 60,

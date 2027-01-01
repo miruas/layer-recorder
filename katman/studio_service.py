@@ -11,11 +11,16 @@ from pathlib import Path
 
 from .common import CACHE, SETTINGS_FILE, atomic_json, load_project, request, settings
 from .concat_bridge import prepare
-from .configuration import load_settings
+from .configuration import DEFAULTS, LAYOUTS, load_settings
+from . import folders
 
 
 def recordings():
-    library = Path(load_settings(SETTINGS_FILE)["library"]).expanduser()
+    cfg = {**DEFAULTS, **load_settings(SETTINGS_FILE)}
+    library = Path(cfg["library"]).expanduser()
+    _, index = folders.read_index(SETTINGS_FILE)
+    names = index["folders"]
+    positions = {name: i+1 for i, name in enumerate(names)}
     result = []
     for directory, dirs, files in os.walk(library):
         if len(Path(directory).relative_to(library).parts) >= 4:
@@ -35,7 +40,10 @@ def recordings():
             created = data.get("created")
             name = data.get("name")
             audio = sum(source["type"] == "audio" for source in data["sources"])
+            assigned = index["items"].get(folders.reference(path, data))
             result.append({
+                "application": folders.application(data),
+                "collection": positions.get(assigned, 0),
                 "path": str(path.absolute()),
                 "name": name if isinstance(name, str) and name else path.parent.name,
                 "created": created if isinstance(created, str) else "",
@@ -44,7 +52,14 @@ def recordings():
         except (OSError, KeyError, ValueError, TypeError, OverflowError):
             continue
     result.sort(key=lambda row: (row["created"], row["path"]), reverse=True)
-    return {"folder": str(library), "rows": result}
+    groups = ["All recordings"] + ["Folder / " + name for name in names]
+    if cfg["group_by_app"]:
+        groups += sorted({"App / " + row["application"] for row in result}, key=str.casefold)
+    return {"folder": str(library), "rows": result, "groups": groups,
+            "collections": [folders.UNFILED, *names],
+            "exports": str(Path(cfg["exports"]).expanduser()),
+            "layouts": [LAYOUTS.index(cfg["recording_layout"]), LAYOUTS.index(cfg["export_layout"]),
+                        int(not cfg["group_by_app"]), int(cfg["cover_frame"] == "last")]}
 
 
 def set_library(path):
@@ -60,7 +75,7 @@ def set_library(path):
 
 
 def recording_cover(project):
-    """Cache the first decoded frame of the recording's first available video."""
+    """Decode only the opening frame or a short, downscaled tail."""
     project = Path(project)
     if not project.is_file() or project.stat().st_size > 32 * 1024 * 1024:
         return None
@@ -74,24 +89,26 @@ def recording_cover(project):
         return None
 
     stat = media.stat()
-    fingerprint = (str(media), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    last = load_settings(SETTINGS_FILE).get("cover_frame") == "last"
+    fingerprint = (last, str(media), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     key = hashlib.sha256(os.fsencode(repr(fingerprint))).hexdigest()
-    folder = CACHE / "archive-covers-v1"
-    cover = folder / f"{key}.png"
+    folder = CACHE / "archive-covers-v2"
+    cover = folder / f"{key}.jpg"
     if cover.is_file():
         return str(cover)
 
     frame = subprocess.run([
         "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-filter_threads", "1",
         "-protocol_whitelist", "file", "-format_whitelist", "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
+        *(["-sseof", "-1"] if last else []),
         "-i", str(media), "-map", "0:v:0", "-frames:v", "1",
-        "-vf", "scale=216:122:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-        "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1",
+        "-vf", "scale=160:90:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1" + (",reverse" if last else ""),
+        "-c:v", "mjpeg", "-q:v", "9", "-threads", "1", "-f", "image2pipe", "pipe:1",
     ], capture_output=True, check=True, timeout=8).stdout
     if not frame:
         return None
     folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=folder, suffix=".png", delete=False) as temp:
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".jpg", delete=False) as temp:
         temporary = Path(temp.name)
         try:
             temp.write(frame)
@@ -139,6 +156,19 @@ def main():
         output = recording_cover(args[0])
     elif operation == "covers" and 1 <= len(args) <= 4:
         output = recording_covers(args)
+    elif operation == "default-output" and len(args) == 2:
+        output = folders.default_output(args[1], load_settings(SETTINGS_FILE), audio=args[0] == "audio")
+    elif operation == "prepare-open" and len(args) == 1:
+        output = {**folders.destination(args[0], load_settings(SETTINGS_FILE)), "path": str(prepare(args[0]))}
+    elif operation == "exports" and len(args) == 1:
+        path = Path(args[0]).resolve(strict=True)
+        if not path.is_dir():
+            raise ValueError("Choose an export folder.")
+        folders.update_setting(SETTINGS_FILE, "exports", str(path))
+        output = recordings()
+    elif operation == "organize" and len(args) == 1:
+        folders.organize(SETTINGS_FILE, args[0])
+        output = recordings()
     elif operation == "prepare" and len(args) == 1:
         output = str(prepare(args[0]))
     elif operation == "library" and len(args) == 1:

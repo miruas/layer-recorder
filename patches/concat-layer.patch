@@ -1223,10 +1223,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..a2ce3ec
+index 0000000..8e17833
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,505 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1344,6 +1344,25 @@ index 0000000..a2ce3ec
 +            || crate::platform::pick_folder("Recording library", ""),
 +            |_, _, _, path| dispatch("library", Some(path), publish_library),
 +        );
++    });
++    app.on_layer_pick_exports(|| {
++        crate::host::after_dialog(
++            || crate::platform::pick_folder("Export folder", ""),
++            |_, _, _, path| dispatch("exports", Some(path), publish_library),
++        );
++    });
++    app.on_layer_organize(|key, value, path| {
++        let args = serde_json::json!([key.as_str(), value.as_str(), path.as_str()]);
++        dispatch("organize", Some(PathBuf::from(args.to_string())), publish_library);
++    });
++    let weak = app.as_weak();
++    app.on_layer_group(move |value| {
++        if let Some(app) = weak.upgrade() {
++            let index = app.get_layer_groups().iter().position(|name| name == value).unwrap_or(0);
++            app.set_layer_group_index(index as i32);
++            app.set_layer_selection(value);
++            filter_library(&app);
++        }
 +    });
 +    app.on_layer_capture(|operation| {
 +        let action = match operation.as_str() {
@@ -1500,6 +1519,10 @@ index 0000000..a2ce3ec
 +#[derive(Deserialize)]
 +struct Library {
 +    folder: String,
++    exports: String,
++    layouts: Vec<i32>,
++    groups: Vec<String>,
++    collections: Vec<String>,
 +    rows: Vec<Row>,
 +}
 +
@@ -1509,6 +1532,8 @@ index 0000000..a2ce3ec
 +    name: String,
 +    details: String,
 +    created: String,
++    application: String,
++    collection: i32,
 +}
 +
 +fn refresh() {
@@ -1531,6 +1556,16 @@ index 0000000..a2ce3ec
 +        app.set_layer_query("".into());
 +    }
 +    app.set_layer_folder(library.folder.into());
++    app.set_layer_exports(library.exports.into());
++    app.set_layer_layouts(ModelRc::new(VecModel::from(library.layouts)));
++    if !library.groups.iter().any(|name| name == app.get_layer_selection().as_str()) {
++        app.set_layer_selection("All recordings".into());
++    }
++    let selected = library.groups.iter().position(|name| name == app.get_layer_selection().as_str()).unwrap_or(0);
++    app.set_layer_group_index(selected as i32);
++    let strings = |items: Vec<String>| ModelRc::new(VecModel::from(items.into_iter().map(SharedString::from).collect::<Vec<_>>()));
++    app.set_layer_groups(strings(library.groups));
++    app.set_layer_collections(strings(library.collections));
 +    let rows = library
 +        .rows
 +        .into_iter()
@@ -1538,6 +1573,8 @@ index 0000000..a2ce3ec
 +            path: row.path.into(),
 +            name: row.name.into(),
 +            details: row.details.into(),
++            application: row.application.into(),
++            collection: row.collection,
 +            created: recording_date(&row.created).into(),
 +            ..Default::default()
 +        })
@@ -1552,11 +1589,18 @@ index 0000000..a2ce3ec
 +    LIBRARY_GENERATION.set(LIBRARY_GENERATION.get() + 1);
 +    let all = app.get_layer_library();
 +    let terms: Vec<_> = app.get_layer_query().split_whitespace().map(str::to_lowercase).collect();
-+    if terms.is_empty() {
++    let group = app.get_layer_selection().to_string();
++    let custom = app.get_layer_collections().iter().position(|name| format!("Folder / {name}") == group);
++    if terms.is_empty() && group == "All recordings" {
 +        app.set_layer_recordings(all);
 +    } else {
 +        app.set_layer_recordings(ModelRc::new(slint::FilterModel::new(all, move |row| {
-+            let name = row.name.to_lowercase();
++            if let Some(index) = custom {
++                if row.collection != index as i32 { return false; }
++            } else if group != "All recordings" && group != format!("App / {}", row.application) {
++                return false;
++            }
++            let name = format!("{} {}", row.name, row.application).to_lowercase();
 +            terms.iter().all(|term| name.contains(term) || row.created.contains(term))
 +        })));
 +    }
@@ -1599,10 +1643,17 @@ index 0000000..a2ce3ec
 +}
 +
 +fn perform_open(path: PathBuf) {
-+    dispatch("prepare", Some(path), |app, path: String| {
++    #[derive(Deserialize)]
++    struct Prepared { path: String, folder: String, name: String }
++    dispatch("prepare-open", Some(path), |app, prepared: Prepared| {
 +        Shell::with(|shell, _| {
-+            let result = shell.studio.borrow_mut().open_project_at(&path);
++            let result = shell.studio.borrow_mut().open_project_at(&prepared.path);
 +            if result.is_ok() {
++                {
++                    let mut studio = shell.studio.borrow_mut();
++                    studio.export.folder = prepared.folder;
++                    studio.export.name = prepared.name;
++                }
 +                // Discard queued thumbnail decodes while previewing the project.
 +                app.invoke_layer_request_covers(0, 0);
 +                app.set_advanced(false);
@@ -1750,7 +1801,7 @@ index c2ffdef..1f22eff 100644
          // Use the same loader as Open project, after all callbacks and models
          // are installed. Make the path absolute so recents never depend on the
 diff --git a/src/crates/concat/src/panes/export.rs b/src/crates/concat/src/panes/export.rs
-index 4394f8a..c328115 100644
+index 4394f8a..198c727 100644
 --- a/src/crates/concat/src/panes/export.rs
 +++ b/src/crates/concat/src/panes/export.rs
 @@ -51,6 +51,7 @@ pub enum ExportMsg {
@@ -1785,7 +1836,21 @@ index 4394f8a..c328115 100644
              ExportMsg::HdrChanged(on) => self.sdr = !on,
              ExportMsg::BitrateChanged(mbps) => {
                  if mbps.is_finite() {
-@@ -490,6 +494,7 @@ impl ExportPane {
+@@ -465,6 +469,13 @@ impl ExportPane {
+             self.message = t("export.nameNeedsToBeAFileName");
+             return;
+         };
++        if crate::layer::enabled()
++            && let Err(error) = std::fs::create_dir_all(&self.folder)
++        {
++            self.phase = ExportPhase::Failed;
++            self.message = format!("Cannot create export folder: {error}");
++            return;
++        }
+         let output = format!(
+             "{}/{name}.{}",
+             self.folder.trim_end_matches('/'),
+@@ -490,6 +501,7 @@ impl ExportPane {
              return;
          };
          let spec = ExportSpec {
@@ -1793,7 +1858,7 @@ index 4394f8a..c328115 100644
              output: output.clone(),
              // Unused at an average bitrate; the quality the encoder falls
              // back on were it ever not given one.
-@@ -637,6 +642,7 @@ impl ExportPane {
+@@ -637,6 +649,7 @@ impl ExportPane {
          let frame = showing_frame(studio);
          let container = self.codec(studio).container();
          ExportData {
@@ -1912,7 +1977,7 @@ index 65209bd..9a77ad7 100644
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..9db9441 100644
+index 0276ce8..bceeaed 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -1940,7 +2005,7 @@ index 0276ce8..9db9441 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +198,29 @@ export {
+@@ -193,7 +198,38 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -1957,6 +2022,15 @@ index 0276ce8..9db9441 100644
 +    in property <string> layer-query;
 +    callback layer-filter(string);
 +    in property <string> layer-folder;
++    in property <string> layer-exports;
++    in property <[int]> layer-layouts;
++    in property <[string]> layer-groups;
++    in property <[string]> layer-collections;
++    in property <string> layer-selection: "All recordings";
++    in property <int> layer-group-index;
++    callback layer-group(string);
++    callback layer-organize(string, string, string);
++    callback layer-pick-exports();
 +    in property <string> layer-status;
 +    in property <bool> layer-busy;
 +    in property <bool> layer-show-covers;
@@ -1971,7 +2045,7 @@ index 0276ce8..9db9441 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +259,7 @@ export component App inherits Window {
+@@ -232,6 +268,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -1979,7 +2053,7 @@ index 0276ce8..9db9441 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +409,7 @@ export component App inherits Window {
+@@ -381,6 +418,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -1987,7 +2061,7 @@ index 0276ce8..9db9441 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +718,13 @@ export component App inherits Window {
+@@ -689,6 +727,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -2001,7 +2075,7 @@ index 0276ce8..9db9441 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +752,11 @@ export component App inherits Window {
+@@ -716,6 +761,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -2013,7 +2087,7 @@ index 0276ce8..9db9441 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +790,24 @@ export component App inherits Window {
+@@ -749,7 +799,32 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -2024,6 +2098,14 @@ index 0276ce8..9db9441 100644
 +                query: root.layer-query;
 +                filter(text) => { root.layer-filter(text); }
 +                folder: root.layer-folder;
++                exports: root.layer-exports;
++                layouts: root.layer-layouts;
++                groups: root.layer-groups;
++                collections: root.layer-collections;
++                group-index: root.layer-group-index;
++                select-group(value) => { root.layer-group(value); }
++                organize(key, value, path) => { root.layer-organize(key, value, path); }
++                pick-exports => { root.layer-pick-exports(); }
 +                busy: root.layer-busy;
 +                status: root.layer-status;
 +                show-covers: root.layer-show-covers;
@@ -2039,7 +2121,7 @@ index 0276ce8..9db9441 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +834,12 @@ export component App inherits Window {
+@@ -776,7 +851,12 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
@@ -2053,7 +2135,7 @@ index 0276ce8..9db9441 100644
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +987,8 @@ export component App inherits Window {
+@@ -924,6 +1004,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -2119,13 +2201,13 @@ index 3581419..97a1e10 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..cd61c61
+index 0000000..1ee0f29
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,328 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
-+import { Button as KeyboardButton, ComboBox, ListView } from "std-widgets.slint";
++import { Button as KeyboardButton, ComboBox, ListView, LineEdit } from "std-widgets.slint";
 +import { SearchField } from "start.slint";
 +import { Theme } from "theme/theme.slint";
 +import { Glyph, Icon } from "icons.slint";
@@ -2134,6 +2216,8 @@ index 0000000..cd61c61
 +export struct LayerRecording {
 +    path: string,
 +    name: string,
++    application: string,
++    collection: int,
 +    created: string,
 +    details: string,
 +    cover: image,
@@ -2143,6 +2227,17 @@ index 0000000..cd61c61
 +export component LayerArchive inherits Rectangle {
 +    in property <[LayerRecording]> recordings;
 +    in property <string> folder;
++    in property <string> exports;
++    in property <[int]> layouts;
++    in property <[string]> groups;
++    in property <[string]> collections;
++    in property <int> group-index;
++    private property <bool> managing;
++    private property <[string]> choices: ["One folder", "By app", "By date", "App / date"];
++    callback select-group(string);
++    callback organize(string, string, string);
++    callback pick-exports();
++    changed group-index => { scroll.content-y = 0px; }
 +    in property <string> query;
 +    callback filter(string);
 +    changed query => { scroll.content-y = 0px; }
@@ -2244,6 +2339,12 @@ index 0000000..cd61c61
 +        HorizontalLayout {
 +            spacing: 8px;
 +            cross-axis-alignment: center;
++            ComboBox {
++                width: 192px;
++                model: root.groups;
++                current-index: root.group-index;
++                selected(value) => { root.select-group(value); }
++            }
 +            SearchField {
 +                horizontal-stretch: 1;
 +                min-width: 110px;
@@ -2261,8 +2362,66 @@ index 0000000..cd61c61
 +                width: 166px;
 +                selected(value) => { root.set-covers(value == "List with covers"); }
 +            }
-+            Button { label: "Change folder…"; ghost: true; enabled: !root.busy; clicked => { root.pick-folder(); } }
++            Button { label: root.managing ? "Done" : "Folders…"; glyph: Glyph.folder; enabled: !root.busy; clicked => { root.managing = !root.managing; } }
 +            Button { label: "Refresh"; ghost: true; enabled: !root.busy; clicked => { root.refresh(); } }
++        }
++
++        if root.managing: Rectangle {
++            background: Theme.panel;
++            border-radius: Theme.r-lg;
++            VerticalLayout {
++                padding: 14px;
++                spacing: 9px;
++                for title[i] in ["Recordings", "Exports"]: HorizontalLayout {
++                    spacing: 10px;
++                    cross-axis-alignment: center;
++                    Text { text: title; width: 104px; color: Theme.fg; font-weight: Theme.weight-title; }
++                    Text { text: i == 0 ? root.folder : root.exports; color: Theme.fg-muted; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
++                    Button { label: "Choose…"; ghost: true; enabled: !root.busy; clicked => { if i == 0 { root.pick-folder(); } else { root.pick-exports(); } } }
++                    ComboBox {
++                        width: 154px;
++                        enabled: !root.busy;
++                        model: root.choices;
++                        current-index: root.layouts[i];
++                        selected(value) => { root.organize(i == 0 ? "recording_layout" : "export_layout", value, ""); }
++                    }
++                }
++                Rectangle { height: 1px; background: Theme.line; }
++                HorizontalLayout {
++                    cross-axis-alignment: center;
++                    spacing: 10px;
++                    Text { text: "Archive"; color: Theme.fg; width: 104px; font-weight: Theme.weight-title; }
++                    ComboBox {
++                        width: 180px;
++                        enabled: !root.busy;
++                        model: ["Group by app", "Hide app groups"];
++                        current-index: root.layouts[2];
++                        selected(value) => { root.organize("group_by_app", value, ""); }
++                    }
++                    Text { text: "Cover"; color: Theme.fg-muted; }
++                    ComboBox {
++                        width: 150px;
++                        enabled: !root.busy;
++                        model: ["First frame", "Last frame"];
++                        current-index: root.layouts[3];
++                        selected(value) => { root.organize("cover_frame", value, ""); }
++                    }
++                    Rectangle { horizontal-stretch: 1; }
++                }
++                HorizontalLayout {
++                    spacing: 10px;
++                    cross-axis-alignment: center;
++                    Text { text: "Virtual folder"; color: Theme.fg; width: 104px; font-weight: Theme.weight-title; }
++                    new-name := LineEdit { placeholder-text: "Folder name"; horizontal-stretch: 1; }
++                    Button { label: "Create"; enabled: !root.busy && new-name.text != ""; clicked => { root.organize("create", new-name.text, ""); new-name.text = ""; } }
++                    if root.group-index > 0 && root.group-index < root.collections.length && root.recordings.length == 0 && root.query == "": Button {
++                        label: "Remove empty folder";
++                        enabled: !root.busy;
++                        clicked => { root.organize("remove", root.collections[root.group-index], ""); }
++                    }
++                }
++                Text { text: "Choose a folder on each row. Original files stay where they are."; color: Theme.fg-muted; }
++            }
 +        }
 +
 +        if root.recordings.length == 0 && !root.busy: Rectangle {
@@ -2273,8 +2432,8 @@ index 0000000..cd61c61
 +            VerticalLayout {
 +                alignment: center;
 +                spacing: 7px;
-+                Text { text: root.query != "" ? "No matches" : "No recordings here yet"; color: Theme.fg; font-size: Theme.fs-xl; horizontal-alignment: center; }
-+                Text { text: root.query != "" ? "Try another name or date." : "Choose your recording folder or open a saved project."; color: Theme.fg-muted; horizontal-alignment: center; wrap: word-wrap; }
++                Text { text: root.query != "" ? "No matches" : root.group-index > 0 ? "This folder is empty" : "No recordings here yet"; color: Theme.fg; font-size: Theme.fs-xl; horizontal-alignment: center; }
++                Text { text: root.query != "" ? "Try another name or date." : root.group-index > 0 ? "Choose All recordings and assign a recording to this folder." : "Choose your recording folder or open a saved project."; color: Theme.fg-muted; horizontal-alignment: center; wrap: word-wrap; }
 +            }
 +        }
 +
@@ -2342,6 +2501,16 @@ index 0000000..cd61c61
 +                                font-size: Theme.fs;
 +                                overflow: elide;
 +                                min-width: 0px;
++                            }
++                        }
++                        if root.collections.length > 1: VerticalLayout {
++                            alignment: center;
++                            ComboBox {
++                                model: root.collections;
++                                current-index: recording.collection;
++                                width: 152px;
++                                enabled: !root.busy;
++                                selected(value) => { root.organize("assign", value, recording.path); }
 +                            }
 +                        }
 +                        Text {

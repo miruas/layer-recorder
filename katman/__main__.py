@@ -141,8 +141,13 @@ def main():
             return
         if args.command == "export":
             from .export import export_project
-            if not args.path or not args.output:
-                parser.error("export requires a project path and --output")
+            if not args.path:
+                parser.error("export requires a project path")
+            if not args.output:
+                from .folders import default_output
+                from .common import SETTINGS_FILE
+                from .configuration import load_settings
+                args.output = default_output(args.path, load_settings(SETTINGS_FILE))
             if args.fast:
                 binary=APP/'bin/layer-studio'
                 os.execv(str(binary),[str(binary),'--quick-export',args.path,'--output',args.output])

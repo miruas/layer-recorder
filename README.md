@@ -2,9 +2,11 @@
 
 Layer is a Linux screen recorder based on [GPU Screen Recorder](UPSTREAM.md) by dec05eba. It saves each display, microphone and application audio stream as a separate track. For example, you can record a game and a voice call together, then mute the call before exporting the clip.
 
-You can start and stop a recording manually or keep a rolling replay in RAM. The default replay shortcuts save the last minute or the last five minutes. With replay off, Layer moves older recording segments to disk as you record.
+You can start and stop a recording manually or keep a rolling replay in RAM. The default replay shortcuts save the last minute or the last five minutes. During normal recording, Layer writes closed segments to disk in the background.
 
 The built-in editor uses [Concat](https://github.com/jub0t/Concat). In Quick trim, press **I** to cut everything before the playhead or **O** to cut everything after it. Linked audio follows the cut. The original files stay unchanged.
+
+In the archive, **Folders…** lets you set separate locations for recordings and exports. You can also group clips by app or create virtual folders without moving the files.
 
 ## How it works
 

@@ -794,9 +794,12 @@ impl Recorder {
         } else {
             application
         };
-        let folder = library.join(&application).join(format!(
+        let created = chrono::Local::now();
+        let base = recording_directory(&library, &application,
+            &created.format("%Y-%m-%d").to_string(), cfg["recording_layout"].as_str().unwrap_or("application"))?;
+        let folder = base.join(format!(
             "{}_{}",
-            chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"),
+            created.format("%Y-%m-%d_%H-%M-%S"),
             &util::id()[..5]
         ));
         fs::create_dir_all(folder.parent().unwrap())?;
@@ -813,7 +816,7 @@ impl Recorder {
         };
         let scratch = tempfile::Builder::new().prefix(".staging-").tempdir_in(stage_root)?;
         let staging = scratch.path();
-        let mut project = json!({"format":"katman","version":1,"id":util::id(),"name":application,"application":application,"kind":kind,"created":chrono::Local::now().to_rfc3339(),"duration":end-start,"sources":[],"sections":[],"warnings":self.errors.iter().chain(self.warnings.iter()).collect::<Vec<_>>()});
+        let mut project = json!({"format":"katman","version":1,"id":util::id(),"name":application,"application":application,"kind":kind,"created":created.to_rfc3339(),"duration":end-start,"sources":[],"sections":[],"warnings":self.errors.iter().chain(self.warnings.iter()).collect::<Vec<_>>()});
         for track in &mut self.tracks {
             if !track.active_in(start, end) {
                 continue;
@@ -918,6 +921,24 @@ fn configure_audio(command: &mut Vec<String>, config: &Value) -> Result<()> {
         command.extend(["-ffmpeg-audio-opts".into(), pairs.join(";")]);
     }
     Ok(())
+}
+
+fn recording_directory(root: &Path, app: &str, date: &str, layout: &str) -> Result<PathBuf> {
+    let parts: &[&str] = match layout {
+        "flat" => &[],
+        "application" => &[app],
+        "date" => &[date],
+        "application-date" => &[app, date],
+        _ => bail!("Unknown recording folder layout"),
+    };
+    let mut folder = root.to_owned();
+    for part in parts {
+        anyhow::ensure!(Path::new(part).file_name() == Some(std::ffi::OsStr::new(part)),
+                        "Invalid recording folder component");
+        folder.push(part);
+        anyhow::ensure!(!folder.is_symlink(), "Recording subfolder is a symbolic link");
+    }
+    Ok(folder)
 }
 
 fn save_track(
@@ -1071,6 +1092,19 @@ fn audio_content(path: &Path, start: f64, span: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_layouts_preserve_a_private_project_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for (layout, suffix) in [("flat", ""), ("application", "Discord"), ("date", "2027-01-01"),
+                                 ("application-date", "Discord/2027-01-01")] {
+            assert_eq!(recording_directory(root.path(), "Discord", "2027-01-01", layout).unwrap(),
+                       root.path().join(suffix));
+        }
+        assert!(recording_directory(root.path(), "..", "today", "application").is_err());
+        std::os::unix::fs::symlink("/tmp", root.path().join("Discord")).unwrap();
+        assert!(recording_directory(root.path(), "Discord", "today", "application").is_err());
+    }
+
     #[test]
     fn advanced_audio_preserves_managed_segment_options() {
         let mut command = vec!["gsr".into(), "-ac".into(), "opus".into(), "-ab".into(), "256".into(), "-c".into(), "segment".into()];

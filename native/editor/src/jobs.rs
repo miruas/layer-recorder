@@ -128,6 +128,15 @@ impl Jobs {
                     }
                 }
                 control.check()?;
+                if op == "export" && request["automatic"] == true {
+                    let python = std::env::var("LAYER_PYTHON").unwrap_or_else(|_| "python3".into());
+                    let kind = if request["options"]["audio_only"] == true { "audio" } else { "video" };
+                    let output = Command::new(python).current_dir(&root)
+                        .args(["-m", "katman.studio_service", "default-output", kind,
+                            request["path"].as_str().unwrap_or_default()]).output()?;
+                    anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                    request["output"] = serde_json::from_slice(&output.stdout)?;
+                }
                 if op=="export"&&request["options"]["fast"]==true{
                     return crate::fast_export::run(&request,control.clone(),|value|{let _=tx.send(Event::Progress(id,value));});
                 }
