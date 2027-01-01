@@ -1098,13 +1098,33 @@ index 921bdd3..efd21b1 100644
  
              if(led_indicator)
 diff --git a/src/Process.cpp b/src/Process.cpp
-index 9e9b157..898d4fe 100644
+index 9e9b157..693006d 100644
 --- a/src/Process.cpp
 +++ b/src/Process.cpp
-@@ -242,6 +242,28 @@ namespace gsr {
+@@ -242,6 +242,48 @@ namespace gsr {
          return false;
      }
  
++    // The platform bridge also runs --info and --list-monitors during
++    // login and hotplug discovery. Only producers have a capture input.
++    static bool capture_command(const char *cmdline) {
++        FILE *file = fopen(cmdline, "re");
++        if(!file)
++            return false;
++        char *arg = nullptr;
++        size_t capacity = 0;
++        bool capture = false;
++        while(getdelim(&arg, &capacity, 0, file) > 0) {
++            if(strcmp(arg, "-w") == 0 || strcmp(arg, "-a") == 0) {
++                capture = true;
++                break;
++            }
++        }
++        free(arg);
++        fclose(file);
++        return capture;
++    }
++
 +    // Layer runs a video producer and independent audio producers. Check
 +    // every match so these children cannot mask an unrelated recorder.
 +    static bool layer_producer(pid_t pid) {
@@ -1130,15 +1150,24 @@ index 9e9b157..898d4fe 100644
      pid_t pidof(const char *process_name, pid_t ignore_pid) {
          pid_t result = -1;
          DIR *dir = opendir("/proc");
-@@ -259,7 +281,7 @@ namespace gsr {
+@@ -259,10 +301,13 @@ namespace gsr {
              snprintf(cmdline_filepath, sizeof(cmdline_filepath), "/proc/%s/cmdline", entry->d_name);
              if(read_cmdline_arg0(cmdline_filepath, arg0, sizeof(arg0)) && strcmp(process_name, arg0) == 0) {
                  const pid_t pid = atoi(entry->d_name);
 -                if(pid != ignore_pid) {
-+                if(pid != ignore_pid && !(strcmp(process_name, "gpu-screen-recorder") == 0 && layer_producer(pid))) {
-                     result = pid;
-                     break;
-                 }
+-                    result = pid;
+-                    break;
+-                }
++                if(pid == ignore_pid)
++                    continue;
++                if(strcmp(process_name, "gpu-screen-recorder") == 0 &&
++                   (layer_producer(pid) || !capture_command(cmdline_filepath)))
++                    continue;
++                result = pid;
++                break;
+             }
+         }
+ 
 diff --git a/src/Utils.cpp b/src/Utils.cpp
 index 9348807..20f374c 100644
 --- a/src/Utils.cpp
