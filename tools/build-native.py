@@ -20,6 +20,7 @@ def upgrade_cached_patch(source, patch):
             ("v0.8.0", "7d9253492e292a0598fc0e63c9559f5f45be7589320c49c6f670e53949bcd248"),
         ],
         "gsr-ui-layer.patch": [
+            ("v0.8.3", "1e99dfe5878c33d95155205a2e68c1367d756a217dde8c107fb488da4bec46a8"),
             ("v0.8.1", "1b5ba420fc9c200595627cb103f4484834147e8e552fb2313b9dfd55538e71bc"),
         ],
     }
@@ -170,6 +171,11 @@ def main():
         dest=args.prefix or ROOT/'overlay';flags=['-Dcapabilities=false','-Ddesktop-files=false']
         run('meson','setup',*reconfigure,build,source,*compile_flags,'--prefix',dest,'--buildtype=release',*flags);run('meson','compile','-C',build,'-j',os.environ.get('LAYER_JOBS','4'))
         run('meson','install','-C',build,*(['--destdir',args.destdir] if args.destdir else []))
+        # Render the same icon used by the desktop entry for the native menu.
+        if shutil.which('rsvg-convert'):
+            installed = (args.destdir.resolve() / dest.relative_to('/')) if args.destdir else dest
+            icon = installed / 'share/gsr-ui/images/gpu_screen_recorder_logo.png'
+            run('rsvg-convert','-w','128','-h','128','-o',icon,ROOT/'katman/assets/katman.svg')
     print('Built '+args.component+(' fork based on ' if args.component=='gpu-screen-recorder' else ' from ')+spec['revision'])
 
 if __name__=='__main__':main()

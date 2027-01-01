@@ -49,6 +49,7 @@ pub struct Recorder {
     disk_batch: Option<DiskBatch>,
     pub running: bool,
     pub replay: bool,
+    game_replay: bool,
     pub record_start: Option<f64>,
     recording_timeline: crate::recording_timeline::RecordingTimeline,
     pub origin: f64,
@@ -96,6 +97,7 @@ impl Recorder {
             disk_batch: None,
             running: false,
             replay: false,
+            game_replay: false,
             record_start: None,
             recording_timeline: Default::default(),
             origin: 0.,
@@ -675,6 +677,7 @@ impl Recorder {
             "record" => self.record_start.is_some(),
             _ => bail!("Invalid capture state."),
         };
+        if kind == "replay" && enabled { self.game_replay = false; }
         if active == enabled {
             return Ok(self.status());
         }
@@ -683,7 +686,18 @@ impl Recorder {
             _ => self.toggle_record(),
         }
     }
+    // An automatic stop may only release a buffer this tracker started.
+    pub fn game_replay(&mut self, enable: bool) -> Result<Value> {
+        if enable && !self.replay {
+            self.toggle_replay()?;
+            self.game_replay = true;
+        } else if !enable && self.game_replay && self.replay {
+            self.toggle_replay()?;
+        }
+        Ok(self.status())
+    }
     pub fn toggle_replay(&mut self) -> Result<Value> {
+        self.game_replay = false;
         if self.replay {
             self.replay = false;
             if self.record_start.is_none() {

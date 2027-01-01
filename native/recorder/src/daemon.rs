@@ -227,6 +227,7 @@ fn handle(r: &mut Recorder, m: &Value) -> Result<Value> {
         Some("toggle-pause") => r.toggle_pause(),
         Some("reload-settings") => r.reload(),
         Some("toggle-record") => r.toggle_record(),
+        Some("game-replay") => r.game_replay(m["enabled"].as_bool().context("Expected a boolean")?),
         Some("toggle-replay") => r.toggle_replay(),
         Some("mark") => r.mark(),
         Some("save-replay") => r.save_replay(

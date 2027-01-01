@@ -92,6 +92,19 @@ os.execvp('ffmpeg',['ffmpeg','-hide_banner','-loglevel','error','-y','-re','-f',
             save=pool.submit(self.call,'save-replay',seconds=60);time.sleep(.1);begin=time.monotonic();status=self.call('status');self.assertLess(time.monotonic()-begin,.5);self.assertTrue(status['replay']);path,v=self.project(save.result(timeout=15))
         self.assertLess(v['duration'],60);self.assertEqual(status['buffer_storage'],'ram');self.assertTrue(Path(start['buffer_directory']).is_relative_to('/dev/shm'))
         changed=self.call('reload-settings');self.assertTrue(changed['replay']);self.project(changed['preserved_project']);self.assertTrue(path.is_file());self.assertNotEqual(changed['sources'][0]['id'],start['sources'][0]['id'])
+    def test_game_stop_respects_manual_replay_and_recording(self):
+        self.assertTrue(self.call("toggle-replay")["replay"])
+        self.call("game-replay", enabled=True)
+        self.assertTrue(self.call("game-replay", enabled=False)["replay"])
+        self.call("toggle-replay")
+        self.assertTrue(self.call("game-replay", enabled=True)["replay"])
+        self.call("toggle-record")
+        state = self.call("game-replay", enabled=False)
+        self.assertFalse(state["replay"])
+        self.assertTrue(state["recording"])
+        time.sleep(1.2)
+        self.call("toggle-record")
+
     def test_pause_cuts_ordinary_timeline_without_stopping_ram_replay(self):
         self.call('set-capture-state',kind='replay',enabled=True)
         self.call('set-capture-state',kind='record',enabled=True);time.sleep(.7)

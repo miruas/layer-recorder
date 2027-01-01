@@ -24,9 +24,9 @@ Displays and available audio sources are captured independently for selection af
 
 ### Alt+Z settings
 
-Open the gear menu in the Layer build of the GSR overlay. Under **Layer**, choose the recording folder, replay startup, shortcut handling and whether GSR can toggle Layer replay. Click **Save Layer settings**. Startup changes take effect the next time the Layer service starts.
+Press **Alt+Z** to open Layer controls. **Record** starts or stops an editable project. **Instant Replay** controls the same buffer as the archive. **Save** takes all available history up to the configured duration. **Save short** and **Save long** use the two presets.
 
-For Layer-only replay, turn off GSR replay autostart and enable both **Start replay with the Layer service** and **Keep Layer replay separate from GSR**. Use Layer's shortcuts to save clips. The last option manages the empty `independent-replay` file in the Layer configuration directory. Starting both recorders manually still runs two encoders.
+Open the gear menu and choose **Layer** to set the recording folder, replay startup and shortcut handling. Click **Save Layer settings**. Enable **Start replay with the Layer service** for automatic replay at login. Startup changes take effect the next time the service starts.
 
 Open **Record** or **Instant Replay** and scroll to **Video**. The duration in Record is a calculator input, not a recording limit. For constant bitrate, the estimate in decimal MB is kbps × seconds / 8000. Quality presets show a rough range based on resolution, frame rate and codec. Actual sizes depend on scene motion. Estimates cover video for one display and exclude audio, container overhead and application memory.
 

@@ -65,7 +65,7 @@ def main():
         os.execvp(program,[program,*arguments])
     parser = argparse.ArgumentParser(prog="layer",description="Layer multi-source recorder and editor")
     parser.add_argument("command", nargs="?", default="ui",
-                        choices=["ui", "download-model", "overlay", "autostart", "status", "record", "replay", "save-1", "save-5", "save", "mark", "shutdown", "export", "bridge", "app-name", "doctor", "config", "gsr", "gsr-native", "gsr-ipc"])
+                        choices=["ui", "download-model", "overlay", "overlay-action", "autostart", "status", "record", "replay", "save-1", "save-5", "save", "mark", "shutdown", "export", "bridge", "app-name", "doctor", "config", "gsr", "gsr-native", "gsr-ipc"])
     parser.add_argument("path", nargs="?")
     parser.add_argument("--legacy-editor", action="store_true",
                         help="Open the former Layer editor for a project with Layer-specific edits.")
@@ -104,7 +104,7 @@ def main():
     if args.command == "overlay":
         binary = APP / 'overlay/bin/gsr-ui'
         if not binary.is_file():
-            parser.error('The bundled GPU Screen Recorder overlay is missing.')
+            parser.error('The Layer overlay is missing.')
         try:
             ensure_daemon()
         except (OSError, RuntimeError) as error:
@@ -162,6 +162,22 @@ def main():
                 parser.error("save requires a duration in seconds from 1 to 86400")
             extra = {"seconds": int(args.path)}
         ensure_daemon()
+        if args.command == "overlay-action":
+            from .overlay_control import dispatch
+            result = dispatch(args.path)
+            if args.path in ("toggle-record", "toggle-pause", "toggle-replay"):
+                if args.path == "toggle-replay":
+                    message = "Replay enabled." if result["replay"] else "Replay disabled."
+                elif args.path == "toggle-pause":
+                    message = "Recording paused." if result["paused"] else "Recording resumed."
+                else:
+                    message = "Recording started." if result["recording"] else "Recording saved."
+                try:
+                    subprocess.Popen(["notify-send", "Layer", message], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                except OSError:
+                    pass
+            return
         mapping = {"mark": "mark", "save": "save-replay", "record": "toggle-record", "replay": "toggle-replay", "save-1": "save-replay",
                    "save-5": "save-replay", "status": "status", "shutdown": "shutdown"}
         from .common import settings

@@ -2,6 +2,7 @@
 
 ## 0.8.5
 
+- Share normal recording, pause and replay between Alt+Z and the archive. Ignore Layer’s own capture workers when checking for other recorders at login.
 - Add virtual subfolders, favorites, titles, notes and reversible trash. Sort recordings and preview frames on hover.
 - Cache library metadata for larger archives and periodically remove old covers.
 - Adjust individual audio tracks in Quick Trim. Calculate a bitrate from a target size or export multiple saved projects in the background.

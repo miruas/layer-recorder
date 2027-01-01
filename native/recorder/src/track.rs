@@ -81,6 +81,11 @@ impl Track {
         // Stop orphaned encoders if the daemon crashes; no privilege changes.
         unsafe {
             cmd.pre_exec(|| {
+                // Background launchers may inherit SIG_IGN across exec. Restore
+                // SIGINT so normal shutdown and parent death both reach the encoder.
+                if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
