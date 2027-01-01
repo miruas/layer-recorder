@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3
+
+- Select recordings with checkboxes, Ctrl-click, Shift-click or Select all. Drag the selection to a virtual folder or use Move to.
+- Rename virtual folders and delete them without removing recordings. Folder changes update the index once per operation.
+
 ## 0.8.2
 
 - Set separate locations and folder layouts for recordings and exports. Use the export default or browse to another destination.
