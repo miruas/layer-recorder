@@ -1,32 +1,43 @@
 # Layer
 
-Layer is a Linux screen recorder based on [GPU Screen Recorder](UPSTREAM.md) by dec05eba. It saves each display, microphone and application audio stream as a separate track. For example, you can record a game and a voice call together, then mute the call before exporting the clip.
+Layer is a Linux screen recorder based on [GPU Screen Recorder](UPSTREAM.md) by dec05eba. It records each display, microphone and application audio stream on a separate track.
 
-You can start and stop a recording manually or keep a rolling replay in RAM. The default replay shortcuts save the last minute or the last five minutes. During normal recording, Layer writes closed segments to disk in the background.
+If the Discord call in a game clip is too loud, open **Audio** and turn Discord down before exporting. The game and your mic stay at the same volume.
 
-The bundled **Alt+Z** menu and the recording archive control the same recording session and replay buffer.
-
-The built-in editor uses [Concat](https://github.com/jub0t/Concat). In Quick trim, press **I** to cut everything before the playhead or **O** to cut everything after it. Use **Mark cut** and **Remove** to cut out a section in the middle. Linked audio follows the cut. The original files stay unchanged.
-
-In the archive, **Folders…** lets you set separate locations for recordings and exports. You can also group clips by app or create virtual folders without moving the files.
-
-In **Profiles**, choose an app or game to set its FPS and bitrate or start replay when it gains focus. You can also set microphone filters for new edits and adjust them later under **Audio**. Layer keeps the raw audio.
-
-## How it works
-
-- A Rust service manages capture and keeps track of the recorded segments.
-- GPU Screen Recorder handles video capture using NVIDIA NVENC or AMD and Intel VA-API, depending on the hardware and driver.
-- PipeWire provides application audio. If an app mixes voice and music into one stream, Layer records them together.
-- A `.katman` project stores references to the media files and their timing. Keep the project and its media in the same recording folder.
+There’s one catch. Layer can only separate the streams it gets from PipeWire. If a browser mixes two tabs into one stream, they’ll share a track.
 
 ## Installation
 
-[GitHub Releases](https://github.com/miruas/layer-recorder/releases/latest) contains an [Arch / CachyOS package](docs/INSTALLATION.md) and a [Flatpak bundle](docs/FLATPAK.md) for x86_64 Linux. You can also [build from source](docs/BUILDING.md).
+Download the [latest release](https://github.com/miruas/layer-recorder/releases/latest). There’s an [Arch / CachyOS package](docs/INSTALLATION.md) and a [Flatpak bundle](docs/FLATPAK.md), both for x86_64 Linux. You can also [build from source](docs/BUILDING.md).
 
-After installation, open Layer from the application menu. For a native install, run `layer ui` to open the editor or `layer status` to check the recorder.
+Open Layer from the application menu. On a native install, `layer ui` opens the archive and `layer status` shows what the recorder is capturing.
 
-## Documentation
+## Recording and replay
 
-[Recording and editing](docs/USAGE.md) · [Settings](docs/CONFIGURATION.md) · [GPU support](docs/GPU_SUPPORT.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+Press **Alt+Z** to start a recording or turn on **Instant Replay**. The menu and the archive control the same session. You can keep replay running while you record a longer session.
+
+The replay shortcuts save the last minute or five minutes by default. For a shorter clip, try `layer save 45`. It saves up to 45 seconds without stopping replay.
+
+For long sessions, bind `layer mark` to a spare key. Each press adds a marker to the full editor’s timeline.
+
+In **Profiles**, set a game’s FPS and bitrate or start replay automatically when the game gets focus. Save your clip before switching away. After 10 seconds away, Layer discards the replay buffer it started for that profile.
+
+## Editing a clip
+
+The editor is based on [Concat](https://github.com/jub0t/Concat). In **Quick Trim**, move the playhead to where you want the clip to start and press **I**. Move to the end and press **O**. To cut out a wait in the middle, choose **Mark cut**, seek past it and click **Remove**. The audio follows the cut.
+
+Under **Audio**, you can adjust the volume, reduce noise or normalize loudness per track. **Profiles** also lets you set microphone defaults for new edits. The original audio stays untouched.
+
+## Where the files go
+
+Open **Folders…** to pick separate locations for recordings, temporary files and exports. You might keep projects grouped by game and send every exported MP4 to one folder. Sorting clips into virtual folders only updates an index.
+
+A recording folder contains `project.katman` and the media it references. If you back up a recording, copy the whole folder. The [editing guide](docs/USAGE.md) explains where the editor saves its timeline separately.
+
+## Capture details
+
+GPU Screen Recorder encodes video using NVIDIA NVENC or VA-API on AMD and Intel. A Rust service keeps replay footage in RAM and writes normal recordings to disk in the background. After an interruption, **Recover recording** can restore completed segments from the temporary folder.
+
+[Settings](docs/CONFIGURATION.md) · [GPU support](docs/GPU_SUPPORT.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
 Layer is a GPL-3.0-only fork of GPU Screen Recorder. See [upstream changes](UPSTREAM.md) and [third-party licenses](NOTICE.md).
