@@ -18,12 +18,30 @@ Replay and ordinary recording can run together. Saving does not stop replay or s
 
 Displays and available audio sources are captured independently for selection afterward. PipeWire application/role streams are discovered dynamically. New saves omit application sources outside their saved time window and genuinely silent application tracks; microphones remain selectable. Voice/media separation requires the application to expose separate streams. PulseAudio fallback captures separate devices, with a warning that per-application selection is unavailable; restart capture to refresh that device inventory.
 
+### Replay memory and GSR settings
+
+With replay off, Layer moves closed recording segments to a private disk cache after a six-second safety margin. With replay on, it keeps the configured replay window in RAM even during a normal recording. Memory use depends on the encoded bitrate.
+
+To run automatic replay only in Layer, disable automatic replay in the GSR overlay, enable `auto_replay` in Layer and create an empty file named `independent-replay` in `$XDG_CONFIG_HOME/katman` (normally `~/.config/katman`). The overlay switch then controls only GSR's own replay. Use Layer's buttons or shortcuts to save separate tracks. Turning on both recorders runs two encoders. Remove the file to restore mirrored replay switching.
+
 ## Edit in the Layer window
+
+Search the archive by name or date. For example, `ranked 2026-12` finds matching recordings from December 2026. Choose **List with covers** for thumbnails or **Compact list** to fit more rows on screen.
 
 Choose a recording in the **Layer recordings** screen, or run
 `layer ui /path/to/project.katman`. The same Layer window opens the
 Concat-based editor with the original display and audio sources on their own
 tracks. **Recordings** returns to the archive after saving the edit.
+
+### Quick trim
+
+For a single picture with linked audio, drag either edge of the filmstrip to keep the highlighted part. Press **Space** to play or pause. Click or drag to seek, or skip five seconds in either direction.
+
+Press **I** to remove everything before the playhead or **O** to remove everything after it. Both cuts take effect immediately. Linked audio stays in sync. Use **Undo** to restore a cut and **Export** to save the result.
+
+### Advanced editor
+
+Choose **Advanced editor** for individual track edits, splits or effects. Projects with multiple pictures, unlinked or locked tracks, or audio extending beyond the picture open here automatically.
 
 To cut synchronized tracks together, select the clips crossing the playhead
 and use **Delete Left** or **Delete Right** (default **Q** and **W**).
