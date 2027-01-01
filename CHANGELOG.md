@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.6
+
 - Set per-app FPS, bitrate and optional replay on focus from the archive.
 - Test microphone levels and set noise reduction and loudness normalization for new edits or individual audio tracks.
 - Remove sections in Quick Trim and keep the remaining video, audio and markers together.

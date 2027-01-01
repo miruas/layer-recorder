@@ -21,11 +21,11 @@ flatpak remote-add --user --if-not-exists flathub \
   https://dl.flathub.org/repo/flathub.flatpakrepo
 ```
 
-Download the bundle and SHA256SUMS from the [0.8.5 release](https://github.com/miruas/layer-recorder/releases/tag/v0.8.5) into one directory.
+Download the bundle and SHA256SUMS from the [0.8.6 release](https://github.com/miruas/layer-recorder/releases/tag/v0.8.6) into one directory.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-flatpak install --system ./io.github.miruas.Layer-0.8.5-x86_64.flatpak
+flatpak install --system ./io.github.miruas.Layer-0.8.6-x86_64.flatpak
 flatpak run io.github.miruas.Layer
 ```
 
@@ -39,7 +39,7 @@ A user installation can be used for the editor and a supported portal capture
 path:
 
 ```sh
-flatpak install --user ./io.github.miruas.Layer-0.8.5-x86_64.flatpak
+flatpak install --user ./io.github.miruas.Layer-0.8.6-x86_64.flatpak
 flatpak run io.github.miruas.Layer config init
 ```
 

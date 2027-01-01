@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "layer-recorderd"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "anyhow",
  "chrono",
