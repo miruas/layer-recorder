@@ -10,6 +10,8 @@ The built-in editor uses [Concat](https://github.com/jub0t/Concat). In Quick tri
 
 In the archive, **Folders…** lets you set separate locations for recordings and exports. You can also group clips by app or create virtual folders without moving the files.
 
+In **Profiles**, choose an app or game to set its FPS and bitrate or start replay when it gains focus. You can also set microphone filters for new edits and adjust them later under **Audio**. Layer keeps the raw audio.
+
 ## How it works
 
 - A Rust service manages capture and keeps track of the recorded segments.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Set per-app FPS, bitrate and optional replay on focus from the archive.
+- Test microphone levels and set noise reduction and loudness normalization for new edits or individual audio tracks.
 - Remove sections in Quick Trim and keep the remaining video, audio and markers together.
 - Switch between the source size and a centered 1080 × 1920 crop.
 - Preserve the last audio packets when video frames arrive out of presentation order.

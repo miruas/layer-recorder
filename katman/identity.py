@@ -141,8 +141,11 @@ def _cached_application(provider):
 
 
 def _remember(provider, name):
+    path = CACHE / 'last-application.json'
     try:
-        atomic_json(CACHE / 'last-application.json',
+        if _cached_application(provider) == name:
+            return
+        atomic_json(path,
                     {'application': name, 'provider': provider})
     except OSError:
         pass
@@ -154,7 +157,7 @@ def desktop_integrations():
     return report()
 
 
-def focused_application(pid=None, remember=True):
+def focused_application(pid=None, remember=True, *, live_only=False):
     """Identify the focused external application for the active desktop.
 
     Hyprland, Sway and EWMH/X11 provide identity. GNOME, KWin and unknown
@@ -166,7 +169,7 @@ def focused_application(pid=None, remember=True):
     from .platform_capture import desktop_provider
     provider = desktop_provider()
     if provider == 'desktop':
-        return 'Desktop'
+        return None if live_only else 'Desktop'
     try:
         if provider == 'hyprland':
             client = _hyprland_client(pid)
@@ -181,4 +184,4 @@ def focused_application(pid=None, remember=True):
             return name
     except Exception:
         pass
-    return _cached_application(provider) or 'Desktop'
+    return None if live_only else (_cached_application(provider) or 'Desktop')

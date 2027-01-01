@@ -9,7 +9,7 @@ from pathlib import Path
 
 LAYOUTS = ('flat', 'application', 'date', 'application-date')
 DEFAULTS = {
-    'application_profiles': {},
+    'application_profiles': {}, 'mic_denoise': False, 'mic_normalize': False,
     'recording_cache': '', 'exports': '~/Videos/Layer Exports', 'recording_layout': 'application',
     'export_layout': 'flat', 'group_by_app': True, 'cover_frame': 'first',
     'library': '~/Videos/Layer', 'fps': 60, 'bitrate': 18000, 'buffer': 300,
@@ -179,9 +179,13 @@ def validate_profiles(profiles):
                 or not name.isprintable() or name.casefold() in seen):
             raise ValueError("Use unique application names in application_profiles.")
         seen.add(name.casefold())
-        if not isinstance(profile, dict) or not profile or profile.keys() - limits.keys():
-            raise ValueError("An application profile accepts fps and bitrate only.")
+        if not isinstance(profile, dict) or not profile or profile.keys() - (limits.keys() | {"on_focus"}):
+            raise ValueError("Set FPS, bitrate or automatic replay.")
         for key, value in profile.items():
+            if key == "on_focus":
+                if type(value) is not bool or (value and name.casefold() == "desktop"):
+                    raise ValueError("Automatic replay requires a named application and a boolean switch.")
+                continue
             low, high = limits[key]
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"{name} {key} must be an integer from {low} to {high}.")
@@ -190,7 +194,7 @@ def validate_profiles(profiles):
 def apply_profile(config, application):
     for name, profile in config.get("application_profiles", {}).items():
         if application.casefold() == name.casefold():
-            result = {**config, **profile}
+            result = {**config, **{k: v for k, v in profile.items() if k != "on_focus"}}
             if "bitrate" in profile:
                 result["capture_quality"] = "custom"
                 result["capture_advanced"] = {**config["capture_advanced"], "bitrate_mode": "cbr"}
@@ -218,7 +222,7 @@ def validate_config(values):
     exports = result['exports']
     if not isinstance(exports, str) or not exports.strip() or not exports.startswith(('/', '~/')) or any(ord(c) < 32 for c in exports):
         raise ValueError('Use an absolute export folder or ~/Videos.')
-    for key in ('group_by_app','auto_replay','wf_no_dmabuf','shortcuts_enabled','gsr_sync','gsr_preferences'):
+    for key in ('mic_denoise','mic_normalize','group_by_app','auto_replay','wf_no_dmabuf','shortcuts_enabled','gsr_sync','gsr_preferences'):
         if type(result[key]) is not bool:raise ValueError(key+' must be true or false.')
     for key,choices in [('gpu_vendor',('auto','nvidia','amd','intel')),('capture_backend',('auto','gsr')),('capture_codec',CAPTURE_CODECS),('capture_quality',CAPTURE_QUALITIES),('gsr_source',('gsr','layer','auto','off')),('export_codec',CODECS)]:
         if result[key] not in choices:raise ValueError(key+' must be one of: '+', '.join(choices))

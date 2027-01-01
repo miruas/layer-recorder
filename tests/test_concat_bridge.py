@@ -32,6 +32,23 @@ class ConcatBridge(unittest.TestCase):
         patch.dict(os.environ, {"XDG_DATA_HOME": str(root / "data")}).start()
         self.probe = patch("katman.concat_bridge.probe", side_effect=self.probe_media).start()
 
+    def test_microphone_defaults_only_on_first_import(self):
+        self.project["sources"][1]["kind"] = "microphone"
+        self.project["sources"].append(dict(self.project["sources"][1], id="app", kind="application", name="Voice chat"))
+        self.path.write_text(json.dumps(self.project))
+        cfg = self.recording / "settings.json"
+        cfg.write_text('{"mic_denoise":true,"mic_normalize":true}')
+        with patch("katman.common.SETTINGS_FILE", cfg):
+            path = prepare(self.path) / "project.concat"
+            items = {item["name"]: item for item in json.loads(path.read_text())["items"].values()}
+            self.assertEqual([f["package"] for f in items["Microphone"]["filters"]],
+                             ["concat.denoise", "concat.loudness"])
+            self.assertFalse(items["Voice chat"].get("filters"))
+            original = path.read_bytes()
+            cfg.write_text("{}")
+            self.assertEqual((prepare(self.path) / "project.concat").read_bytes(), original)
+
+
     def test_markers_on_saved_timeline(self):
         self.project["markers"] = [-1, 0, 2.5, 10, "invalid"]
         self.path.write_text(json.dumps(self.project))

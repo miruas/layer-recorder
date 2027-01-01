@@ -78,6 +78,14 @@ Choose a recording in the **Layer recordings** screen, or run
 Concat-based editor with the original display and audio sources on their own
 tracks. **Recordings** returns to the archive after saving the edit.
 
+### Profiles
+
+In the recording archive, open **Profiles** and select a recorded app or enter its name. Run `layer app-name` to check the name. Enter FPS (1 to 240) or bitrate (1000 to 200000 kbps). Empty fields keep the capture defaults. Choose **Save profile**. Changes to encoder settings take effect on the next capture session.
+
+**Start replay when focused** uses the active window on Hyprland, Sway and X11. Leaving the app for ten seconds stops and discards the replay started by that profile. Save highlights before leaving. A manually started replay or ordinary recording continues. For focus-only replay, turn off automatic replay at service startup and stop any existing replay first.
+
+**Test level (3 s)** measures peak and average levels on the default input without saving audio. **Save defaults** applies the selected microphone filters when a recording first opens in the editor. Existing edits keep their own settings.
+
 ### Quick trim
 
 For a single picture with linked audio, drag either edge of the filmstrip to keep the highlighted part. Press **Space** to play or pause. Click or drag to seek, or skip five seconds in either direction.
@@ -87,6 +95,8 @@ Press **I** to remove everything before the playhead or **O** to remove everythi
 To cut out a section, seek to one end, click **Mark cut**, then seek to the other end. The red area will be removed. Check the duration on **Remove** and click it to close the gap. You can select in either direction. Repeat to keep several parts of the same recording. **Cancel** clears the selection. **Undo** restores the removed section, including audio and timeline markers.
 
 Choose **Vertical 9:16** to fill a 1080 × 1920 frame with a centered crop. Check the edges in the preview. **Source size** fits the picture back into the original resolution. Use **Undo** to recover a previous custom framing. Audio controls apply to all pieces of the same track in Quick Trim.
+
+Open **Audio** to toggle **Denoise** and **Normalize** independently for each track. Use **Undo** to revert a change. Filters leave the original audio intact.
 
 ### Advanced editor
 

@@ -13,7 +13,9 @@ The default file is `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. `LAYER
 | `export_layout` | `flat` | Same choices, applied independently to exports using the recording date. |
 | `group_by_app` | `true` | Include application groups in the archive filter. |
 | `cover_frame` | `first` | Use `first` or `last` for small JPEG previews. |
-| `application_profiles` | `{}` | Optional per-application overrides for FPS and video bitrate. |
+| `application_profiles` | `{}` | Per-app FPS, video bitrate and replay on focus. |
+| `mic_denoise` | `false` | Apply noise reduction to microphone tracks on first import. |
+| `mic_normalize` | `false` | Apply loudness normalization to microphone tracks on first import. |
 | `fps` | `60` | Capture FPS, integer 1–240. High rates need suitable hardware. |
 | `bitrate` | `18000` | Video bitrate per display in kbps, 1000–200000. Multiple screens add their bitrates. |
 | `buffer` | `300` | RAM ring length in seconds, 2–86400. |
@@ -215,9 +217,10 @@ Run `layer app-name` to check the name reported by your desktop. Add a key like 
 {
   "application_profiles": {
     "Discord": {"fps": 30, "bitrate": 7000},
-    "Firefox": {"fps": 30}
+    "Firefox": {"fps": 30},
+    "ExampleGame": {"on_focus": true, "fps": 60}
   }
 }
 ```
 
-Names match without regard to case. A bitrate selects constant bitrate in kbps. Other settings come from the current capture configuration, including GSR preferences. Layer checks focus only when starting a new capture engine session. A recording that joins an active replay shares its existing encoder. Switching windows during capture leaves the encoder running with the same settings. On desktops without application identification, Layer uses `Desktop`.
+Names match without regard to case. A bitrate selects constant bitrate in kbps. Other settings come from the current capture configuration, including GSR preferences. Layer selects encoder settings at the start of a capture session. A recording that joins an active replay shares its existing encoder. Switching windows during capture leaves the encoder running with the same settings. On desktops without application identification, Layer uses `Desktop`.

@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Persistent metadata/configuration bridge. Never captures or stores media."""
 import json,sys,os
-from .common import APP,settings
+from .common import APP,settings,SETTINGS_FILE
 from .hardware import gsr_program,gsr_info,capture_command
-from .platform_capture import displays,hyprland_available,desktop_integrations
-from .identity import focused_application
+from .platform_capture import displays,hyprland_available,desktop_integrations,desktop_provider
+from .identity import focused_application, _cached_application
+from .profiles import FocusProfiles
 from .configuration import apply_profile
 
 def main():
+    focus = FocusProfiles(SETTINGS_FILE)
     watcher=None
     if hyprland_available():
         from .shortcuts import Watcher
@@ -38,7 +40,11 @@ def main():
                     cfg=request.get('config')
                     if cfg is None:cfg=settings()
                     data=display_inventory(APP,cfg)
-                elif op=='identity':data={'application':focused_application(),'shortcut_error':watcher.error if watcher else '', 'integrations':desktop_integrations()}
+                elif op=='identity':
+                    live = focused_application(live_only=True)
+                    data = {'application': live or _cached_application(desktop_provider()) or 'Desktop',
+                            'focus_replay': focus.matches(live),
+                            'shortcut_error':watcher.error if watcher else '', 'integrations':desktop_integrations()}
                 else:raise ValueError('Unknown platform operation.')
                 reply={'ok':True,'data':data}
             except Exception as e:reply={'ok':False,'error':str(e)}

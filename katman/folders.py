@@ -91,6 +91,9 @@ def organize(settings_file, command):
     targets = target if key in ("assign", "archive") and isinstance(target, list) else [target]
     if not targets or not all(isinstance(v, str) for v in (key, value, *targets)):
         raise ValueError("Invalid folder operation.")
+    if key in ("profile", "profile-remove", "mic-defaults"):
+        from .profiles import update
+        return update(settings_file, key, value, target)
     options = {"recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "export_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "group_by_app": {"Group by app": True, "Hide app groups": False},

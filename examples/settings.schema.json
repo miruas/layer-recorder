@@ -4,12 +4,15 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "mic_denoise": {"type": "boolean", "default": false},
+    "mic_normalize": {"type": "boolean", "default": false},
     "application_profiles": {
       "type": "object", "default": {}, "maxProperties": 256,
       "propertyNames": {"minLength": 1, "maxLength": 80},
       "additionalProperties": {
         "type": "object", "minProperties": 1, "additionalProperties": false,
         "properties": {
+          "on_focus": {"type": "boolean"},
           "fps": {"type": "integer", "minimum": 1, "maximum": 240},
           "bitrate": {"type": "integer", "minimum": 1000, "maximum": 200000}
         }

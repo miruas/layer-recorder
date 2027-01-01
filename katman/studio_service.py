@@ -14,7 +14,7 @@ from pathlib import Path
 from .common import CACHE, SETTINGS_FILE, atomic_json, load_project, request, settings
 from .concat_bridge import prepare
 from .configuration import DEFAULTS, LAYOUTS, load_settings
-from . import folders, recovery, export_queue
+from . import folders, recovery, export_queue, profiles
 
 
 def valid_entry(entry):
@@ -105,7 +105,8 @@ def recordings():
     if any(row["trashed"] for row in result):
         groups.append("Trash")
     pending = recovery.pending(cfg, CACHE)
-    return {"exporting": export_queue.summary(), "sort_index": folders.SORTS.index(order), "storage": recovery.describe(recovery.location(cfg, CACHE)),
+    return {**profiles.controls(cfg, (row["application"] for row in result)),
+            "exporting": export_queue.summary(), "sort_index": folders.SORTS.index(order), "storage": recovery.describe(recovery.location(cfg, CACHE)),
             "recovery": "Interrupted recording found. Restore completed segments to the library." if pending else "",
             "folder": str(library), "rows": result, "groups": groups,
             "collections": [folders.UNFILED, *names],
@@ -280,6 +281,8 @@ def main():
             raise ValueError("Choose an export folder.")
         folders.update_setting(SETTINGS_FILE, "exports", str(path))
         output = recordings()
+    elif operation == "mic-test" and not args:
+        output = profiles.mic_test()
     elif operation == "organize" and len(args) <= 1:
         folders.organize(SETTINGS_FILE, args[0] if args else sys.stdin.read())
         output = recordings()

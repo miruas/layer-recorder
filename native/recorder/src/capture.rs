@@ -45,7 +45,50 @@ fn markers_exclude_pauses_and_clip_to_replay() {
     assert_eq!(marker_offsets(&marks, &[(4., 7.)]), vec![0., 1.]);
 }
 
+/// Only release buffers started by a profile. A manual stop suppresses
+/// further attempts until the user has actually left the application.
+#[derive(Default)]
+struct FocusReplay {
+    owned: bool,
+    matched: bool,
+    left_at: Option<f64>,
+}
+
+impl FocusReplay {
+    fn observe(&mut self, focused: bool, time: f64, active: bool) -> Option<bool> {
+        if focused {
+            self.left_at = None;
+            let entering = !self.matched;
+            self.matched = true;
+            return (entering && !active).then_some(true);
+        }
+        if self.matched && time - *self.left_at.get_or_insert(time) >= 10. {
+            self.matched = false;
+            return (std::mem::take(&mut self.owned) && active).then_some(false);
+        }
+        None
+    }
+}
+
+#[test]
+fn profile_handles_brief_focus_loss_and_manual_control() {
+    let mut f = FocusReplay::default();
+    assert_eq!(f.observe(true, 0., false), Some(true));
+    assert_eq!(f.observe(true, 1., false), None); // no retry loop
+    f.owned = true;
+    assert_eq!(f.observe(false, 2., true), None);
+    assert_eq!(f.observe(true, 9., true), None);
+    assert_eq!(f.observe(false, 12., true), None);
+    assert_eq!(f.observe(false, 22., true), Some(false));
+    assert_eq!(f.observe(true, 23., true), None); // manual buffer
+    assert_eq!(f.observe(false, 24., true), None);
+    assert_eq!(f.observe(false, 35., true), None);
+    assert_eq!(f.observe(true, 36., false), Some(true));
+    assert_eq!(f.observe(true, 37., false), None); // manually stopped
+}
+
 pub struct Recorder {
+    focus: FocusReplay,
     disk_batch: Option<DiskBatch>,
     pub running: bool,
     pub replay: bool,
@@ -98,6 +141,7 @@ impl Recorder {
             running: false,
             replay: false,
             game_replay: false,
+            focus: FocusReplay::default(),
             record_start: None,
             recording_timeline: Default::default(),
             origin: 0.,
@@ -522,6 +566,12 @@ impl Recorder {
 
     pub fn tick(&mut self) {
         self.update_identity();
+        if let Some(enable) = self.focus.observe(self.identity["focus_replay"] == true, now(), self.replay) {
+            match self.toggle_replay() {
+                Ok(_) => self.focus.owned = enable,
+                Err(e) => self.error(format!("Focus replay: {e:#}")),
+            }
+        }
         if !self.running {
             return;
         }
@@ -677,7 +727,7 @@ impl Recorder {
             "record" => self.record_start.is_some(),
             _ => bail!("Invalid capture state."),
         };
-        if kind == "replay" && enabled { self.game_replay = false; }
+        if kind == "replay" && enabled { self.game_replay = false; self.focus.owned = false; }
         if active == enabled {
             return Ok(self.status());
         }
@@ -697,13 +747,16 @@ impl Recorder {
         Ok(self.status())
     }
     pub fn toggle_replay(&mut self) -> Result<Value> {
-        self.game_replay = false;
+        self.game_replay = false; self.focus.owned = false;
         if self.replay {
             self.replay = false;
             if self.record_start.is_none() {
                 self.stop(true)?;
             }
         } else {
+            if self.running {
+                self.replay_floor = now() - self.origin;
+            }
             self.start("replay")?;
             self.replay = true;
         }
@@ -794,6 +847,9 @@ impl Recorder {
             self.replay = false;
         }
         if replay {
+            if self.running {
+                self.replay_floor = now() - self.origin;
+            }
             self.start("replay")?;
             self.replay = true;
         }

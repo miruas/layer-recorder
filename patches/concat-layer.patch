@@ -1361,10 +1361,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..8c505bd
+index 0000000..0cc18db
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,638 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1544,8 +1544,15 @@ index 0000000..8c505bd
 +            return;
 +        }
 +        let args = serde_json::json!([key.as_str(), value.as_str(), path.as_str()]);
++        let saved = match key.as_str() {
++            "profile" => "Profile saved.",
++            "profile-remove" => "Profile removed.",
++            "mic-defaults" => "Microphone defaults saved.",
++            _ => "",
++        };
 +        let renamed = (key == "rename").then(|| format!("Folder / {}", value.trim()));
 +        dispatch("organize", Some(PathBuf::from(args.to_string())), move |app, library| {
++            if !saved.is_empty() { app.set_layer_status(saved.into()); }
 +            if let Some(group) = renamed { app.set_layer_selection(group.into()); }
 +            publish_library(app, library);
 +        });
@@ -1565,6 +1572,7 @@ index 0000000..8c505bd
 +            "replay" => "replay",
 +            "save-1" => "save-1",
 +            "save-5" => "save-5",
++            "mic-test" => "mic-test",
 +            "capture-settings" => "capture-settings",
 +            _ => return,
 +        };
@@ -1745,6 +1753,11 @@ index 0000000..8c505bd
 +    recovery: String,
 +    exporting: String,
 +    sort_index: i32,
++    profiles: Vec<String>,
++    profile_fps: Vec<String>,
++    profile_rates: Vec<String>,
++    profile_auto: Vec<i32>,
++    mic_options: Vec<i32>,
 +    layouts: Vec<i32>,
 +    groups: Vec<String>,
 +    collections: Vec<String>,
@@ -1796,6 +1809,11 @@ index 0000000..8c505bd
 +    let selected = library.groups.iter().position(|name| name == app.get_layer_selection().as_str()).unwrap_or(0);
 +    app.set_layer_group_index(selected as i32);
 +    let strings = |items: Vec<String>| ModelRc::new(VecModel::from(items.into_iter().map(SharedString::from).collect::<Vec<_>>()));
++    app.set_layer_profiles(strings(library.profiles));
++    app.set_layer_profile_fps(strings(library.profile_fps));
++    app.set_layer_profile_rates(strings(library.profile_rates));
++    app.set_layer_profile_auto(ModelRc::new(VecModel::from(library.profile_auto)));
++    app.set_layer_mic_options(ModelRc::new(VecModel::from(library.mic_options)));
 +    app.set_layer_groups(strings(library.groups));
 +    app.set_layer_collections(strings(library.collections));
 +    let rows = library
@@ -1919,7 +1937,9 @@ index 0000000..8c505bd
 +            return;
 +        }
 +        app.set_layer_busy(true);
-+        if operation != "recordings" {
++        if operation == "mic-test" {
++            app.set_layer_status("Listening to the default input for 3 seconds…".into());
++        } else if operation != "recordings" {
 +            app.set_layer_status("".into());
 +        }
 +        std::thread::spawn(move || {
@@ -1984,7 +2004,7 @@ index 0000000..8c505bd
 +    Ok(serde_json::from_slice(&output.stdout)?)
 +}
 diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
-index c2ffdef..12ee888 100644
+index c2ffdef..69b4aec 100644
 --- a/src/crates/concat/src/lib.rs
 +++ b/src/crates/concat/src/lib.rs
 @@ -42,6 +42,7 @@ mod grading;
@@ -2022,7 +2042,7 @@ index c2ffdef..12ee888 100644
              Shell::with(|shell, app| {
                  {
                      let mut studio = shell.studio.borrow_mut();
-@@ -919,6 +933,19 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -919,6 +933,22 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
      let editor = app.global::<Editor>();
  
      // ── the launch screen ──
@@ -2033,6 +2053,9 @@ index c2ffdef..12ee888 100644
 +    app.on_quick_format(on_window!(|state, portrait: bool| {
 +        state.quick_format(portrait);
 +    }));
++    app.on_quick_filter(on_window!(|state, id: SharedString, package: SharedString, enabled: bool| {
++        state.quick_filter(id.as_str(), package.as_str(), enabled);
++    }));
 +    app.on_quick_volume(on_window!(|state, id: SharedString, gain: f32| {
 +        state.quick_volume(id.as_str(), gain);
 +    }));
@@ -2042,7 +2065,7 @@ index c2ffdef..12ee888 100644
      app.on_start_compose(on_window!(|state| {
          state.handle(Msg::Start(StartMsg::Compose));
      }));
-@@ -2399,6 +2426,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -2399,6 +2429,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
      app.on_export_hdr_changed(on_window!(|state, on: bool| {
          state.handle(Msg::Export(ExportMsg::HdrChanged(on)));
      }));
@@ -2052,7 +2075,7 @@ index c2ffdef..12ee888 100644
      app.on_export_ten_bit_changed(on_window!(|state, on: bool| {
          state.handle(Msg::Export(ExportMsg::TenBitChanged(on)));
      }));
-@@ -2999,6 +3029,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+@@ -2999,6 +3032,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
          }
      });
  
@@ -2161,10 +2184,10 @@ index bf381d4..cc6bb50 100644
              if items.len() == 1 {
                  format!("{kind} at {:.2} s", secs(at))
 diff --git a/src/crates/concat/src/studio/menus.rs b/src/crates/concat/src/studio/menus.rs
-index d329951..16d755b 100644
+index d329951..0d35757 100644
 --- a/src/crates/concat/src/studio/menus.rs
 +++ b/src/crates/concat/src/studio/menus.rs
-@@ -1187,3 +1187,115 @@ mod tests {
+@@ -1187,3 +1187,139 @@ mod tests {
          );
      }
  }
@@ -2261,6 +2284,30 @@ index d329951..16d755b 100644
 +        self.request_preview();
 +    }
 +
++    pub fn quick_filter(&mut self, id: &str, package: &str, enabled: bool) {
++        if !matches!(package, "concat.denoise" | "concat.loudness") || self.recording_anchor().is_none() {
++            return;
++        }
++        self.flush_commit();
++        let Some(lane) = self.clip(id).map(|c| c.lane) else { return };
++        let mut commands = Vec::new();
++        for (item, clip) in self.doc().items.iter() {
++            if clip.lane != lane || self.kind(clip) != Kind::Audio { continue; }
++            let mut filters = doc_view::chain_owned(&clip.filters);
++            if let Some(effect) = filters.iter_mut().find(|f| f.package == package) {
++                effect.enabled = enabled;
++            } else if enabled {
++                let effect = doc_view::new_effect(package);
++                if package == "concat.denoise" { filters.insert(0, effect); }
++                else { filters.push(effect); }
++            } else { continue; }
++            commands.push(Command::UpdateClip {
++                item, patch: ItemPatch { filters: Some(filters), ..ItemPatch::default() },
++            });
++        }
++        if !commands.is_empty() { self.apply(Command::Batch { commands }); }
++    }
++
 +    pub fn quick_volume(&mut self, id: &str, gain: f32) {
 +        if self.recording_anchor().is_none() { return; }
 +        let Some(lane) = self.clip(id).map(|c| c.lane) else { return };
@@ -2281,7 +2328,7 @@ index d329951..16d755b 100644
 +    }
 +}
 diff --git a/src/crates/concat/src/studio/publish.rs b/src/crates/concat/src/studio/publish.rs
-index 65209bd..d8ef648 100644
+index 65209bd..50888dd 100644
 --- a/src/crates/concat/src/studio/publish.rs
 +++ b/src/crates/concat/src/studio/publish.rs
 @@ -289,6 +289,9 @@ impl Studio {
@@ -2303,15 +2350,17 @@ index 65209bd..d8ef648 100644
                          span,
                          doc_view::start_s(clip) as f32,
                          doc_view::len_s(clip) as f32,
-@@ -342,6 +345,7 @@ impl Studio {
+@@ -342,6 +345,9 @@ impl Studio {
                          beats: marks.0,
                          bars: marks.1,
                          has_audio: self.clip_has_sound(clip),
 +                        quick_first: quick && seen.insert(clip.lane),
++                        denoised: quick && clip.filters.iter().any(|e| e.known().is_some_and(|f| f.enabled && f.package == "concat.denoise")),
++                        normalized: quick && clip.filters.iter().any(|e| e.known().is_some_and(|f| f.enabled && f.package == "concat.loudness")),
                          strip: self.strip_of(clip),
                      }
                  })
-@@ -490,6 +494,11 @@ impl Studio {
+@@ -490,6 +496,11 @@ impl Studio {
          sync(&models.key_marks, self.key_marks());
          editor.set_scroll_left(self.lanes.scroll_left);
          editor.set_seconds_per_pixel(self.lanes.seconds_per_pixel);
@@ -2324,7 +2373,7 @@ index 65209bd..d8ef648 100644
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..3222d6a 100644
+index 0276ce8..661ef4a 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -2345,7 +2394,7 @@ index 0276ce8..3222d6a 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +197,54 @@ export {
+@@ -193,7 +197,60 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -2360,6 +2409,7 @@ index 0276ce8..3222d6a 100644
 +    callback quick-format(bool);
 +    callback refresh-quick();
 +    callback quick-volume(string, float);
++    callback quick-filter(string, string, bool);
 +    in property <bool> quick-portrait;
 +    in property <[LayerRecording]> layer-recordings;
 +    in property <[LayerRecording]> layer-library;
@@ -2376,6 +2426,11 @@ index 0276ce8..3222d6a 100644
 +    in property <string> layer-exporting;
 +    callback layer-pick-spool();
 +    callback layer-storage-action(string);
++    in property <[string]> layer-profiles;
++    in property <[string]> layer-profile-fps;
++    in property <[string]> layer-profile-rates;
++    in property <[int]> layer-profile-auto;
++    in property <[int]> layer-mic-options;
 +    in property <[int]> layer-layouts;
 +    in property <[string]> layer-groups;
 +    in property <[string]> layer-collections;
@@ -2401,7 +2456,7 @@ index 0276ce8..3222d6a 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +283,7 @@ export component App inherits Window {
+@@ -232,6 +289,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -2409,7 +2464,7 @@ index 0276ce8..3222d6a 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +433,7 @@ export component App inherits Window {
+@@ -381,6 +439,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -2417,7 +2472,7 @@ index 0276ce8..3222d6a 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +742,13 @@ export component App inherits Window {
+@@ -689,6 +748,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -2431,7 +2486,7 @@ index 0276ce8..3222d6a 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +776,11 @@ export component App inherits Window {
+@@ -716,6 +782,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -2443,7 +2498,7 @@ index 0276ce8..3222d6a 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +814,43 @@ export component App inherits Window {
+@@ -749,7 +820,48 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -2464,6 +2519,11 @@ index 0276ce8..3222d6a 100644
 +                exporting: root.layer-exporting;
 +                pick-spool => { root.layer-pick-spool(); }
 +                storage-action(action) => { root.layer-storage-action(action); }
++                profiles: root.layer-profiles;
++                profile-fps: root.layer-profile-fps;
++                profile-rates: root.layer-profile-rates;
++                profile-auto: root.layer-profile-auto;
++                mic-options: root.layer-mic-options;
 +                layouts: root.layer-layouts;
 +                groups: root.layer-groups;
 +                collections: root.layer-collections;
@@ -2488,7 +2548,7 @@ index 0276ce8..3222d6a 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +877,15 @@ export component App inherits Window {
+@@ -776,7 +888,16 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
@@ -2499,13 +2559,14 @@ index 0276ce8..3222d6a 100644
 +                remove(a,b) => { root.quick-remove(a,b); }
 +                format(vertical) => { root.quick-format(vertical); }
 +                volume(id,v) => { root.quick-volume(id,v); }
++                filter-track(id, key, on) => { root.quick-filter(id, key, on); }
 +                trim(head, at) => { root.quick-trim(head, at); }
 +            }
 +            if !root.on-start && (!root.quick || Editor.preview-full): Workspace {
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +1033,8 @@ export component App inherits Window {
+@@ -924,6 +1045,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -2640,10 +2701,10 @@ index 3581419..bde21fe 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..b9e8945
+index 0000000..3f12755
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,607 @@
+@@ -0,0 +1,680 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +import { Button as KeyboardButton, CheckBox, ComboBox, ListView, LineEdit } from "std-widgets.slint";
@@ -2686,6 +2747,12 @@ index 0000000..b9e8945
 +    in property <string> exporting;
 +    callback pick-spool();
 +    callback storage-action(string);
++    in property <[string]> profiles;
++    in property <[string]> profile-fps;
++    in property <[string]> profile-rates;
++    in property <[int]> profile-auto;
++    in property <[int]> mic-options;
++    private property <bool> tuning;
 +    in property <[int]> layouts;
 +    in property <[string]> groups;
 +    in property <[string]> collections;
@@ -2816,10 +2883,77 @@ index 0000000..b9e8945
 +                Button { label: "Save short replay"; ghost: true; enabled: !root.busy; clicked => { root.capture("save-1"); } }
 +                Button { label: "Save long replay"; ghost: true; enabled: !root.busy; clicked => { root.capture("save-5"); } }
 +                Rectangle { horizontal-stretch: 1; }
++                Button { label: root.tuning ? "Done" : "Profiles"; enabled: !root.busy;
++                    clicked => { root.tuning = !root.tuning; root.managing = false; root.editing = -1; }
++                }
 +                Button { label: "Capture settings"; glyph: Glyph.settings; ghost: true; enabled: !root.busy; clicked => { root.capture("capture-settings"); } }
 +            }
 +        }
 +
++        if root.tuning: Rectangle {
++            vertical-stretch: 0;
++            background: Theme.panel;
++            border-radius: Theme.r-lg;
++            VerticalLayout {
++                padding: 14px;
++                spacing: 10px;
++                HorizontalLayout {
++                    spacing: 10px;
++                    cross-axis-alignment: center;
++                    Text { text: "Application"; color: Theme.fg; }
++                    picker := ComboBox {
++                        model: root.profiles;
++                        width: 190px;
++                        selected(name) => {
++                            let i = self.current-index;
++                            app-name.text = i == 0 ? "" : name;
++                            fps.text = root.profile-fps[i];
++                            rate.text = root.profile-rates[i];
++                            auto-replay.checked = root.profile-auto[i] == 1;
++                        }
++                    }
++                    app-name := LineEdit { placeholder-text: "App or game name"; horizontal-stretch: 1; }
++                    Text { text: "FPS"; color: Theme.fg; }
++                    fps := LineEdit { placeholder-text: "Default"; width: 85px; }
++                    Text { text: "kbps"; color: Theme.fg; }
++                    rate := LineEdit { placeholder-text: "Default"; width: 100px; }
++                }
++                HorizontalLayout {
++                    spacing: 10px;
++                    cross-axis-alignment: center;
++                    auto-replay := Button { label: "Start replay when focused"; in-out property <bool> checked; glyph: self.checked ? Glyph.check : Glyph.none; primary: self.checked; clicked => { self.checked = !self.checked; } }
++                    Rectangle { horizontal-stretch: 1; }
++                    KeyboardButton {
++                        text: "Remove profile";
++                        enabled: !root.busy && picker.current-index > 0 && app-name.text == picker.current-value && root.profile-auto[picker.current-index] >= 0;
++                        clicked => { root.organize("profile-remove", app-name.text, ""); picker.current-index = 0; app-name.text = ""; fps.text = ""; rate.text = ""; auto-replay.checked = false; }
++                    }
++                    Button {
++                        label: "Save profile"; primary: true;
++                        enabled: !root.busy && app-name.text != "" && (fps.text != "" || rate.text != "" || auto-replay.checked);
++                        clicked => { root.organize("profile", app-name.text, fps.text + "," + rate.text + (auto-replay.checked ? ",1" : ",0")); }
++                    }
++                }
++                Text {
++                    text: "Blank fields use capture settings. FPS and bitrate apply at capture start. Leaving the app discards its automatic replay after 10 s.";
++                    color: Theme.fg-muted; wrap: word-wrap;
++                }
++                Rectangle { height: 1px; background: Theme.line; }
++                HorizontalLayout {
++                    spacing: 14px;
++                    cross-axis-alignment: center;
++                    Text { text: "Microphone"; color: Theme.fg; }
++                    clean := Button { label: "Denoise"; in-out property <bool> checked; glyph: self.checked ? Glyph.check : Glyph.none; primary: self.checked; clicked => { self.checked = !self.checked; } checked: root.mic-options[0] == 1; }
++                    level := Button { label: "Normalize"; in-out property <bool> checked; glyph: self.checked ? Glyph.check : Glyph.none; primary: self.checked; clicked => { self.checked = !self.checked; } checked: root.mic-options[1] == 1; }
++                    Rectangle { horizontal-stretch: 1; }
++                    KeyboardButton { text: "Test level (3 s)"; enabled: !root.busy; clicked => { root.capture("mic-test"); } }
++                    Button { label: "Save defaults"; enabled: !root.busy;
++                        clicked => { root.organize("mic-defaults", (clean.checked ? "1" : "0") + (level.checked ? "1" : "0"), ""); }
++                    }
++                }
++                Text { text: "Filters apply when a recording first opens in the editor. The level test uses the default input and saves no audio."; color: Theme.fg-muted; wrap: word-wrap; }
++            }
++        }
 +        if root.recovery != "": HorizontalLayout {
 +            spacing: 10px;
 +            cross-axis-alignment: center;
@@ -2827,7 +2961,7 @@ index 0000000..b9e8945
 +            KeyboardButton { text: "Recover recording"; enabled: !root.busy; clicked => { root.storage-action("recover"); } }
 +        }
 +        if root.busy || root.status != "": Text {
-+            text: root.busy ? "Working…" : root.status;
++            text: root.busy && root.status == "" ? "Working…" : root.status;
 +            wrap: word-wrap;
 +            color: Theme.fg-muted;
 +            font-size: Theme.fs-lg;
@@ -3253,10 +3387,10 @@ index 0000000..b9e8945
 +}
 diff --git a/src/crates/concat/ui/quick-trim.slint b/src/crates/concat/ui/quick-trim.slint
 new file mode 100644
-index 0000000..0c213eb
+index 0000000..0e577d4
 --- /dev/null
 +++ b/src/crates/concat/ui/quick-trim.slint
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,299 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +import { Editor } from "editor.slint";
 +import { Theme } from "theme/theme.slint";
@@ -3281,6 +3415,7 @@ index 0000000..0c213eb
 +    callback format(bool);
 +    callback remove(float, float);
 +    callback volume(string, float);
++    callback filter-track(string, string, bool);
 +    private property <float> from: -1;
 +    private property <bool> selecting: root.from >= 0;
 +    private property <float> left-edge: min(root.from, root.cursor);
@@ -3362,7 +3497,7 @@ index 0000000..0c213eb
 +                        spacing: 10px;
 +                        cross-axis-alignment: center;
 +                        Text {
-+                            width: min(200px, root.width * 0.23);
++                            width: min(164px, root.width * 0.17);
 +                            text: clip.name;
 +                            color: Theme.fg;
 +                            overflow: elide;
@@ -3396,8 +3531,14 @@ index 0000000..0c213eb
 +                            }
 +                            TouchArea { clicked => { Editor.seek(self.mouse-x / self.width * root.span); } }
 +                        }
++                        Button { min-width: 90px; label: "Denoise"; primary: clip.denoised; glyph: clip.denoised ? Glyph.check : Glyph.none;
++                            clicked => { root.filter-track(clip.id, "concat.denoise", !clip.denoised); }
++                        }
++                        Button { min-width: 102px; label: "Normalize"; primary: clip.normalized; glyph: clip.normalized ? Glyph.check : Glyph.none;
++                            clicked => { root.filter-track(clip.id, "concat.loudness", !clip.normalized); }
++                        }
 +                        Slider {
-+                            width: min(220px, root.width * 0.24);
++                            width: min(160px, root.width * 0.15);
 +                            maximum: 200;
 +                            private property <float> level: clip.volume * 100;
 +                            value: self.level;
@@ -3521,13 +3662,13 @@ index 0000000..0c213eb
 +            padding-right: 14px;
 +            cross-axis-alignment: center;
 +            spacing: 8px;
-+            Button { label: "Undo"; square: root.width < 840px; glyph: Glyph.undo; enabled: Editor.can-undo; ghost: true; clicked => { Editor.undo(); } }
++            Button { label: "Undo"; square: true; glyph: Glyph.undo; enabled: Editor.can-undo; ghost: true; clicked => { Editor.undo(); } }
 +            if Editor.tracks.length > 1: Button {
 +                label: root.mixer ? "Hide audio" : "Audio";
 +                glyph: Glyph.volume;
 +                clicked => { root.mixer = !root.mixer; }
 +            }
-+            Button { label: "Redo"; square: root.width < 840px; glyph: Glyph.redo; enabled: Editor.can-redo; ghost: true; clicked => { Editor.redo(); } }
++            Button { label: "Redo"; square: true; glyph: Glyph.redo; enabled: Editor.can-redo; ghost: true; clicked => { Editor.redo(); } }
 +            Rectangle { horizontal-stretch: 1; }
 +            if !root.selecting: Button {
 +                label: root.portrait ? "Source size" : "Vertical 9:16";
@@ -3563,14 +3704,16 @@ index df005bf..d2a5b19 100644
      in property <string> placeholder;
      /// Set into a panel rather than standing on the page: a well with the
 diff --git a/src/crates/concat/ui/timeline/model.slint b/src/crates/concat/ui/timeline/model.slint
-index a64a06e..18628fe 100644
+index a64a06e..6f733da 100644
 --- a/src/crates/concat/ui/timeline/model.slint
 +++ b/src/crates/concat/ui/timeline/model.slint
-@@ -145,6 +145,7 @@ export struct ClipData {
+@@ -145,6 +145,9 @@ export struct ClipData {
      has-audio: bool,
      /// The frames a picture clip tiles along its body; `frames` is 0 when
      /// there are none yet.
 +    quick-first: bool,
++    denoised: bool,
++    normalized: bool,
      strip: StripData,
  }
  

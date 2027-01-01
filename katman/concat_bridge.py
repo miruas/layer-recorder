@@ -121,7 +121,7 @@ def order_key(index):
     return f"{index:06d}i"
 
 
-def project_files(path, project):
+def project_files(path, project, mic_filters=()):
     """Translate the recording arrangement, referencing the original media."""
     model = from_project(project, group_recording=True)
     validate(model, project)
@@ -197,7 +197,6 @@ def project_files(path, project):
             else:
                 lane, _ = occupied[slot]
                 occupied[slot] = (lane, start + length)
-            counter += 1
             item = {
                 "lane": lane, "start": start, "len": length, "name": clip.get("name", asset["name"]),
                 "content": {"media": {"media": media_id, "time": {"linear": {
@@ -208,6 +207,12 @@ def project_files(path, project):
                     "fade_in": ticks(clip.get("fade_in", 0)), "fade_out": ticks(clip.get("fade_out", 0)),
                 },
             }
+            if kind == "audio" and sources[source_id].get("kind") == "microphone" and mic_filters:
+                item["filters"] = []
+                for package in mic_filters:
+                    counter += 1
+                    item["filters"].append({"id": f"fx{counter}", "package": package})
+            counter += 1
             if "layer_capture_group" in clip:
                 item["layer_capture_group"] = clip["layer_capture_group"]
             if clip.get("layer_capture_anchor"):
@@ -268,7 +273,12 @@ def prepare(path):
         if not can_reopen(target):
             raise ValueError(f"The Concat project is incomplete: {target}")
         return target
-    manifest, document = project_files(path, project)
+    from .configuration import load_settings
+    from .common import SETTINGS_FILE
+    cfg = load_settings(SETTINGS_FILE)
+    mic_filters = [package for setting, package in (("mic_denoise", "concat.denoise"),
+                   ("mic_normalize", "concat.loudness")) if cfg[setting]]
+    manifest, document = project_files(path, project, mic_filters)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=base) as temporary:
         temporary = Path(temporary)
         for filename, value in [("concat.json", manifest), ("project.concat", document)]:
