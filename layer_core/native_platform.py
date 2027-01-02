@@ -41,7 +41,7 @@ def main():
                     if cfg is None:cfg=settings()
                     data=display_inventory(APP,cfg)
                 elif op=='identity':
-                    live = focused_application(live_only=True)
+                    live = focused_application(live_only=True, hypr_window=request.get('config'))
                     data = {'application': live or _cached_application(desktop_provider()) or 'Desktop',
                             'focus_replay': focus.matches(live),
                             'shortcut_error':watcher.error if watcher else '', 'integrations':desktop_integrations()}

@@ -22,6 +22,15 @@ def valid_entry(entry):
             all(isinstance(entry.get(k), str) for k in ("ref", "application", "name", "created", "details")))
 
 
+def preset_labels(config):
+    def label(seconds):
+        minutes, rest = divmod(seconds, 60)
+        if not rest:
+            return f"{minutes} min"
+        return f"{minutes}:{rest:02d}" if minutes else f"{rest} s"
+    return [label(config[key]) for key in ("replay_short", "replay_long")]
+
+
 def recordings():
     cfg = {**DEFAULTS, **load_settings(SETTINGS_FILE)}
     library = Path(cfg["library"]).expanduser()
@@ -53,7 +62,8 @@ def recordings():
             stamp = [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
             key = str(path.absolute())
             entry = old.get(key)
-            if not isinstance(entry, dict) or entry.get("stamp") != stamp or not valid_entry(entry) or order == "Largest":
+            if not isinstance(entry, dict) or entry.get("stamp") != stamp or not valid_entry(entry) or (
+                    order == "Largest" and not isinstance(entry.get("media_files"), list)):
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
                     continue
@@ -67,6 +77,12 @@ def recordings():
                              name=name if isinstance(name, str) and name else path.parent.name,
                              created=created if isinstance(created, str) else "",
                              details=f"{seconds // 60}:{seconds % 60:02d} · {audio} audio")
+                # Keep filenames in the cache, never file sizes. A remux or
+                # recovery can replace media without changing the manifest.
+                if order == "Largest":
+                    entry["media_files"] = list(dict.fromkeys(
+                        source["file"] for source in data["sources"]
+                        if isinstance(source.get("file"), str)))
             current[key] = entry
             ref = entry["ref"]
             meta = index.get("metadata", {}).get(ref, {})
@@ -76,14 +92,21 @@ def recordings():
             if order == "Largest":
                 total = 0
                 parent = path.parent.resolve()
-                for source in data["sources"]:
+                seen = set()
+                for name in entry["media_files"]:
                     try:
-                        file = (parent / source["file"]).resolve()
-                        if file.is_relative_to(parent) and file.is_file():
-                            total += file.stat().st_size
-                    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                        file = (parent / name).resolve()
+                        if not file.is_relative_to(parent):
+                            continue
+                        info = file.stat()
+                        inode = (info.st_dev, info.st_ino)
+                        if stat.S_ISREG(info.st_mode) and inode not in seen:
+                            total += info.st_size
+                            seen.add(inode)
+                    except (OSError, ValueError, RuntimeError, TypeError):
                         continue
                 row.update(size=total, details=f"{total / 2**20:.1f} MiB · {row['details']}")
+            row.pop("media_files", None)
             result.append(row)
         except (OSError, KeyError, ValueError, TypeError, OverflowError):
             continue
@@ -105,7 +128,11 @@ def recordings():
     if any(row["trashed"] for row in result):
         groups.append("Trash")
     pending = recovery.pending(cfg, CACHE)
-    return {**profiles.controls(cfg, (row["application"] for row in result)),
+    try:
+        presets = preset_labels(settings())
+    except (OSError, ValueError, RuntimeError):
+        presets = preset_labels(cfg)
+    return {"presets": presets, **profiles.controls(cfg, (row["application"] for row in result)),
             "exporting": export_queue.summary(), "sort_index": folders.SORTS.index(order), "storage": recovery.describe(recovery.location(cfg, CACHE)),
             "recovery": "Interrupted recording found. Restore completed segments to the library." if pending else "",
             "folder": str(library), "rows": result, "groups": groups,
@@ -127,7 +154,7 @@ def set_library(path):
     return recordings()
 
 
-def recording_cover(project, sample=None):
+def recording_cover(project):
     """Decode only the opening frame or a short, downscaled tail."""
     project = Path(project)
     if not project.is_file() or project.stat().st_size > 32 * 1024 * 1024:
@@ -141,19 +168,6 @@ def recording_cover(project, sample=None):
     else:
         return None
 
-    if sample is not None:
-        if not 0 <= sample < 20:
-            raise ValueError("Preview is outside the recording.")
-        # Seek directly into the source. Only a single, scaled RGB frame crosses IPC.
-        position = float(source.get("trim_in", 0)) + float(data["duration"]) * sample / 20
-        return subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-threads", "1",
-            "-filter_threads", "1", "-protocol_whitelist", "file",
-            "-format_whitelist", "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
-            "-ss", str(position), "-noaccurate_seek", "-i", str(media),
-            "-map", "0:v:0", "-frames:v", "1", "-an", "-threads", "1",
-            "-vf", "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2",
-            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
-            capture_output=True, timeout=3, check=True).stdout
     stat = media.stat()
     last = load_settings(SETTINGS_FILE).get("cover_frame") == "last"
     fingerprint = (last, str(media), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
@@ -226,29 +240,30 @@ def recording_covers(projects):
 def capture(action):
     from .__main__ import ensure_daemon
 
-    config = settings()
-    actions = {"record": "toggle-record", "replay": "toggle-replay",
-               "save-1": "save-replay", "save-5": "save-replay"}
-    extra = {}
-    if action.startswith("save-"):
-        extra["seconds"] = config["replay_short" if action == "save-1" else "replay_long"]
     ensure_daemon()
-    result = request(actions[action], **extra)
-    if action == "record":
-        return "Recording started." if result.get("recording") else "Recording saved."
-    if action == "replay":
-        return "Replay enabled." if result.get("replay") else "Replay disabled."
-    return "Replay saved."
+    if action in ("save-1", "save-5"):
+        key = "replay_short" if action == "save-1" else "replay_long"
+        request("save-replay", seconds=settings()[key])
+        return "Replay saved."
+    if action == "mark":
+        request("mark")
+        return "Marker added."
+    if action in ("pause", "resume"):
+        result = request("set-paused", enabled=action == "pause")
+        return "Recording paused." if result["paused"] else "Recording resumed." if result["recording"] else "Recording stopped."
+    kind, switch = action.split("-")
+    result = request("set-capture-state", kind=kind, enabled=switch == "start")
+    if kind == "record":
+        if result["recording"]:
+            return "Recording started."
+        return "Recording saved." if result.get("saved") else "Recording already stopped."
+    return "Replay enabled." if result["replay"] else "Replay disabled."
 
 
 def main():
     operation, *args = sys.argv[1:]
     if operation == "recordings" and not args:
         output = recordings()
-    elif operation == "sample" and len(args) == 2:
-        os.nice(10)
-        sys.stdout.buffer.write(recording_cover(args[0], int(args[1])) or b"")
-        return
     elif operation == "cover" and len(args) == 1:
         output = recording_cover(args[0])
     elif operation == "covers" and 1 <= len(args) <= 4:
@@ -290,7 +305,8 @@ def main():
         output = str(prepare(args[0]))
     elif operation == "library" and len(args) == 1:
         output = set_library(args[0])
-    elif operation in ("record", "replay", "save-1", "save-5") and not args:
+    elif operation in ("record-start", "record-stop", "pause", "resume", "mark",
+                       "replay-start", "replay-stop", "save-1", "save-5") and not args:
         output = capture(operation)
     elif operation == "capture-settings" and not args:
         from .gsr_control import run

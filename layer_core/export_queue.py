@@ -41,8 +41,8 @@ def enqueue(paths):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("A batch is already running. Refresh to check its progress.") from None
-        atomic_json(STATE, {"message": f"Queued {len(jobs)} exports. Refresh for progress."})
+            raise ValueError("A batch is already running.") from None
+        atomic_json(STATE, {"message": f"Queued {len(jobs)} exports."})
         with tempfile.TemporaryFile() as request:
             request.write(json.dumps([jobs, cfg["exports"], cfg["export_layout"]]).encode())
             request.seek(0)
@@ -128,7 +128,7 @@ def run(jobs, exports, layout):
     outputs, errors = [], []
     total = len(jobs)
     for count, source in enumerate(jobs, 1):
-        atomic_json(STATE, dict(message=f"Exporting {count} of {total}. Refresh for progress.",
+        atomic_json(STATE, dict(message=f"Exporting {count} of {total}.",
                                 outputs=outputs, errors=errors))
         try:
             project = prepare(source)

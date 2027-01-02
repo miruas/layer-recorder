@@ -11,7 +11,7 @@ Layer is a native Linux GPU Screen Recorder fork. The normal desktop launcher op
 
 ## Behavior to preserve
 
-- Keep editing in the Layer window. Maintain archive reopening, compact and cover list preferences, and access to existing `.layer_core` and Concat projects.
+- Keep editing in the Layer window. Maintain archive reopening, compact and cover list preferences, and access to existing `.katman` and Concat projects.
 - Preserve source media and capture timing. Keep audio tracks independent and in sync when trimming. Verify non-keyframe exports at the cut boundaries and confirm that eligible interior video packets are copied.
 - Keep capture, editor and package checks distinct. Save active recordings before stopping or restarting a capture service. Use isolated XDG directories for install and smoke tests.
 - Preserve installed user preferences, existing shortcut ownership and the documented single-window launcher. Use the pinned build recipes and keep personal recordings, generated binaries, credentials and absolute machine paths out of commits.

@@ -120,6 +120,7 @@ pub struct Recorder {
     audio_candidates: BTreeMap<(String, String), f64>,
     audio_orphans: BTreeMap<String, f64>,
     identity: Value,
+    window: Option<crate::active_window::ActiveWindow>,
     last_identity: f64,
     last_spawn: BTreeMap<String, f64>,
     last_video_poll: f64,
@@ -169,6 +170,7 @@ impl Recorder {
             audio_candidates: BTreeMap::new(),
             audio_orphans: BTreeMap::new(),
             identity: json!({"application":"Desktop","shortcut_error":""}),
+            window: crate::active_window::ActiveWindow::new(),
             last_identity: 0.,
             last_spawn: BTreeMap::new(),
             last_video_poll: 0.,
@@ -215,7 +217,8 @@ impl Recorder {
     }
     fn update_identity(&mut self) {
         if now() - self.last_identity >= 1. {
-            match self.platform.call("identity") {
+            let class = self.window.as_ref().and_then(|window| window.sample()).unwrap_or(Value::Null);
+            match self.platform.call_with("identity", class) {
                 Ok(value) => self.identity = value,
                 Err(e) => self.error(format!("Application identity: {e}")),
             };
@@ -588,6 +591,10 @@ impl Recorder {
                 Some(dir) => buffer_storage::free_bytes(dir).unwrap_or(0),
                 None => u64::MAX,
             };
+            if disk >= 9 * MIN_FREE && self.low_disk {
+                self.low_disk = false;
+                self.warnings.retain(|s| !s.starts_with("Temporary recording storage"));
+            }
             if disk < 8 * MIN_FREE && !self.low_disk {
                 self.low_disk = true;
                 self.warnings.push("Temporary recording storage below 4 GiB. Save soon.".into());
@@ -873,7 +880,8 @@ impl Recorder {
             bail!("Too many markers in this session.");
         }
         self.markers.push(elapsed);
-        Ok(json!({"marked": true}))
+        let at = self.record_start.map(|start| self.recording_timeline.duration(start, elapsed));
+        Ok(json!({"marked": true, "record_seconds": at}))
     }
 
     pub fn save_replay(&mut self, seconds: u64) -> Result<Value> {
@@ -1040,8 +1048,12 @@ impl Recorder {
                     ))),
             }
         }
+        let spans = if kind == "recording" {
+            self.recording_timeline.spans(start, end)
+        } else {
+            vec![(start, end)]
+        };
         if kind == "recording" {
-            let spans = self.recording_timeline.spans(start, end);
             let duration: f64 = spans.iter().map(|(a,b)|b-a).sum();
             if duration < 0.5 {
                 atomic_json(&folder.join("recovery.json"), &project)?;
@@ -1054,11 +1066,6 @@ impl Recorder {
             project["pause_mode"] = json!("non-destructive-timeline");
         }
         if !self.markers.is_empty() {
-            let spans = if kind == "recording" {
-                self.recording_timeline.spans(start, end)
-            } else {
-                vec![(start, end)]
-            };
             project["markers"] = json!(marker_offsets(&self.markers, &spans));
         }
         let path = folder.join("project.katman");

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show recording and replay timers, pause, markers and live export progress in the archive.
+- Cache up to 64 decoded covers in the archive model and 20 hover frames for the current recording. Reuse project metadata when sorting by file size.
+- Read the active window class through Hyprland IPC in Rust. Keep desktop fallbacks for unavailable sockets.
+- Include the first fraction of a millisecond after resume in the marker clock and clear low-space warnings when storage recovers.
+
 - Rename the Python package to `layer_core`. Rebuild the native components when updating a source checkout. Existing recording projects and settings need no migration.
 
 ## 0.8.6

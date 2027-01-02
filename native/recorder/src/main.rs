@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod active_window;
 mod audio;
 mod buffer_storage;
 mod capture;

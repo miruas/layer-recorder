@@ -16,14 +16,20 @@ impl RecordingTimeline {
         if paused { self.spans.last_mut().unwrap().1 = Some(at); }
         else { self.spans.push((at, None)); }
     }
-    pub fn spans(&self, start: f64, end: f64) -> Vec<(f64, f64)> {
-        self.spans.iter().filter_map(|(a,b)| {
+    fn intervals(&self, start: f64, end: f64) -> impl Iterator<Item=(f64, f64)> + '_ {
+        self.spans.iter().filter_map(move |(a,b)| {
+            // A just-resumed span may be shorter than one millisecond at
+            // marker time but will continue to grow until pause or stop.
+            let minimum = if b.is_none() { 0.0 } else { 0.001 };
             let a=a.max(start); let b=b.unwrap_or(end).min(end);
-            (b-a > 0.001).then_some((a,b))
-        }).collect()
+            (b-a > minimum).then_some((a,b))
+        })
+    }
+    pub fn spans(&self, start: f64, end: f64) -> Vec<(f64, f64)> {
+        self.intervals(start, end).collect()
     }
     pub fn duration(&self, start: f64, end: f64) -> f64 {
-        self.spans(start,end).iter().map(|(a,b)|b-a).sum()
+        self.intervals(start,end).map(|(a,b)|b-a).sum()
     }
 }
 #[cfg(test)]
@@ -37,6 +43,15 @@ mod tests {
         t.set_paused(false,11.); t.set_paused(false,12.);
         assert_eq!(t.spans(5.,14.),vec![(5.,7.),(11.,14.)]);
         assert_eq!(t.duration(5.,14.),5.);
+    }
+    #[test]
+    fn marker_immediately_after_resume_includes_partial_millisecond() {
+        let mut t = RecordingTimeline::default();
+        t.begin(1.);
+        t.set_paused(true, 2.);
+        t.set_paused(false, 4.);
+        assert!((t.duration(1., 4.0005) - 1.0005).abs() < 1e-9);
+        assert_eq!(t.spans(1., 4.), vec![(1., 2.)]);
     }
     #[test]
     fn rapid_pause_resume_and_empty_timeline_do_not_create_negative_sections() {

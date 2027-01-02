@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .common import APP, RUNTIME
+from .common import APP, RUNTIME, SOCKET
 from .platform_capture import hyprland_available
 
 
@@ -44,6 +44,7 @@ def main(path=None, *, legacy=False):
     else:
         # The compiled Concat-based window calls back into this checkout
         # for recording-library and capture actions.
+        environment["LAYER_CONTROL_SOCKET"] = str(SOCKET)
         environment["LAYER_STUDIO_ROOT"] = str(APP)
         environment["LAYER_STUDIO_SOCKET"] = str(RUNTIME / "layer-editor.sock")
     if path:

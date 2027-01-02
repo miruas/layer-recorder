@@ -157,7 +157,7 @@ def desktop_integrations():
     return report()
 
 
-def focused_application(pid=None, remember=True, *, live_only=False):
+def focused_application(pid=None, remember=True, *, live_only=False, hypr_window=None):
     """Identify the focused external application for the active desktop.
 
     Hyprland, Sway and EWMH/X11 provide identity. GNOME, KWin and unknown
@@ -172,7 +172,7 @@ def focused_application(pid=None, remember=True, *, live_only=False):
         return None if live_only else 'Desktop'
     try:
         if provider == 'hyprland':
-            client = _hyprland_client(pid)
+            client = hypr_window if hypr_window is not None else _hyprland_client(pid)
         elif provider == 'sway':
             client = _sway_client(pid)
         else:

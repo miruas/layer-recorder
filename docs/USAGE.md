@@ -2,6 +2,10 @@
 
 ## Capture and replay
 
+The archive shows the elapsed recording time and the amount of replay available. **Pause** affects the ordinary recording only. **Mark** adds a timeline marker. The replay buttons show your configured save lengths. If the buffer is still filling, the saved clip may be shorter.
+
+**No active video** means Layer sees no running video source. Check your display and capture target before relying on the replay. A display in power-saving mode may temporarily disappear from the recorder.
+
 Open Layer from the desktop launcher, or use:
 
 ```sh
@@ -185,4 +189,4 @@ Select a virtual folder, open **Folders…**, enter a name and choose **Create i
 
 In Quick Trim open **Audio** to see the linked tracks. Mute a track or adjust its level. In the export dialog, **Target size** estimates a video bitrate for the current duration. Enter a size in MB and click **Apply**. This calculation reserves 192 kbps for audio and 5% for overhead. The actual size depends on the encoder. This option requires a bitrate-controlled encode.
 
-To export multiple recordings, save any edits first. Select the rows and choose **Export selected**. Layer renders one saved project at a time in a low-priority process using the export folder and layout. You can continue editing. Click **Refresh** to see progress or the result. A failed item does not stop the remaining jobs. Existing files are preserved.
+To export multiple recordings, save any edits first. Select the rows and choose **Export selected**. Layer renders one saved project at a time in a low-priority process using the export folder and layout. You can continue editing. The archive updates progress and shows the result automatically. A failed item does not stop the remaining jobs. Existing files are preserved.

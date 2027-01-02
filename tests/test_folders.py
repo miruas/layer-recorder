@@ -153,6 +153,25 @@ class LibraryFolders(unittest.TestCase):
         self.change("sort", "Largest")
         self.assertIn("MiB", studio_service.recordings()["rows"][0]["details"])
 
+        media = self.project.parent / "capture.mkv"
+        media.write_bytes(b"123456")
+        with patch.object(Path, "read_text", autospec=True, side_effect=self.checked_read()):
+            self.assertEqual(studio_service.recordings()["rows"][0]["size"], 6)
+
+    def checked_read(self):
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            self.assertNotEqual(path.name, "project.katman")
+            return original(path, *args, **kwargs)
+        return read
+
+    def test_largest_does_not_count_shared_media_twice(self):
+        self.change("sort", "Largest")
+        (self.project.parent / "capture.mkv").write_bytes(b"abc")
+        self.data["sources"].append({"type": "audio", "file": "capture.mkv"})
+        self.project.write_text(json.dumps(self.data))
+        self.assertEqual(studio_service.recordings()["rows"][0]["size"], 3)
+
     def test_nested_rename_and_safe_cover_eviction(self):
         self.change("create", "Games")
         self.change("child", "Team", "Games")
