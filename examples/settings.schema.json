@@ -12,6 +12,7 @@
       "additionalProperties": {
         "type": "object", "minProperties": 1, "additionalProperties": false,
         "properties": {
+          "pause_previews": {"type": "boolean", "default": false},
           "on_focus": {"type": "boolean"},
           "fps": {"type": "integer", "minimum": 1, "maximum": 240},
           "bitrate": {"type": "integer", "minimum": 1000, "maximum": 200000}
@@ -27,6 +28,10 @@
     "recording_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "application"},
     "export_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "flat"},
     "group_by_app": {"type": "boolean", "default": true},
+    "preview_smart_scale": {"type": "boolean", "default": false},
+    "preview_style": {"type": "string", "enum": ["animated", "still"], "default": "animated"},
+    "preview_disk_mib": {"type": "integer", "minimum": 1, "maximum": 65536, "default": 512},
+    "preview_ram_mib": {"type": "integer", "minimum": 1, "maximum": 4096, "default": 96},
     "preview_mode": {"type": "string", "enum": ["disk", "ram", "menu"], "default": "disk"},
     "cover_frame": {"type": "string", "enum": ["first", "last"], "default": "first"},
     "fps": {

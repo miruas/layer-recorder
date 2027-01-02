@@ -1361,10 +1361,10 @@ index 4222a82..519cb2f 100644
          // export's preset is passed on as it is for the other CPU encoders.
 diff --git a/src/crates/concat/src/layer.rs b/src/crates/concat/src/layer.rs
 new file mode 100644
-index 0000000..b3a1330
+index 0000000..05412ee
 --- /dev/null
 +++ b/src/crates/concat/src/layer.rs
-@@ -0,0 +1,758 @@
+@@ -0,0 +1,789 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +//! The Layer archive and capture controls hosted by the editor's own window.
@@ -1677,6 +1677,7 @@ index 0000000..b3a1330
 +            (response["ok"] == true).then(|| response["data"].take())
 +        };
 +        let progress = Path::new(&socket).with_file_name("exports.json");
++        let notice = Path::new(&socket).with_file_name("preview-warning.json");
 +        let mut progress_stamp = None;
 +        let mut export_message = String::new();
 +        while rx.recv().is_ok() {
@@ -1692,6 +1693,9 @@ index 0000000..b3a1330
 +                    .unwrap_or_default();
 +            }
 +            let exporting = export_message.clone();
++            let cache_warning = fs::read(&notice).ok()
++                .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
++                .unwrap_or_default();
 +            let status = read().unwrap_or_default();
 +            let clock = |key: &str| {
 +                let secs = status[key].as_f64().unwrap_or_default() as u64;
@@ -1710,6 +1714,7 @@ index 0000000..b3a1330
 +            if !warning.is_empty() {parts.push(warning.into());}
 +            if parts.is_empty() {parts.push(if status.is_null() {"Recorder offline".into()} else {"Ready".into()});}
 +            if weak.upgrade_in_event_loop(move |app| {
++                if app.get_layer_cache_warning().as_str() != cache_warning { app.set_layer_cache_warning(cache_warning.into()); }
 +                if app.get_layer_exporting().as_str() != exporting { app.set_layer_exporting(exporting.into()); }
 +                app.set_layer_recording(recording);
 +                app.set_layer_paused(paused);
@@ -1789,11 +1794,10 @@ index 0000000..b3a1330
 +        }
 +    });
 +
-+    type CoverBatch = ((u64, u64), Vec<(usize, PathBuf)>, Vec<PathBuf>);
++    type CoverBatch = ((u64, u64), Vec<(usize, PathBuf)>);
 +    let (sender, receiver) = mpsc::channel::<CoverBatch>();
 +    let last_request = Cell::new(None);
 +    let retry = Cell::new(None::<std::time::Instant>);
-+    let prioritize = Cell::new(false);
 +    let weak = app.as_weak();
 +    app.on_layer_request_covers(move |first, count| {
 +        let Some(app) = weak.upgrade() else { return };
@@ -1802,14 +1806,9 @@ index 0000000..b3a1330
 +        let end = (first + count.clamp(0, 32) as usize).min(model.row_count());
 +        let request = (LIBRARY_GENERATION.get(), first, end);
 +        let changed = last_request.replace(Some(request)) != Some(request);
-+        if !changed && retry.get().is_none_or(|t| t.elapsed() < Duration::from_millis(1500)) {
++        if !changed && retry.get().is_none_or(|t| t.elapsed() < Duration::from_millis(1200)) {
 +            return;
 +        }
-+        // Wait until scrolling settles. Ask once for any missing or evicted
-+        // visible clips, then just check for their atomically published JPEGs.
-+        let promote = !changed && prioritize.get();
-+        prioritize.set(changed);
-+        let mut visible = Vec::new();
 +        let rows: Vec<_> = (first..end)
 +            .filter_map(|index| {
 +                let row = model.row_data(index)?;
@@ -1817,41 +1816,49 @@ index 0000000..b3a1330
 +                    touch_cover(&app, row.source_index as usize);
 +                    None
 +                } else {
-+                    if row.cover_path.is_empty() { return None; }
-+                    if promote { visible.push(PathBuf::from(row.path.as_str())); }
-+                    Some((index, PathBuf::from(row.cover_path.as_str())))
++                    Some((index, PathBuf::from(row.path.as_str())))
 +                }
 +            })
 +            .collect();
 +        retry.set((!rows.is_empty()).then(std::time::Instant::now));
 +        COVER_REQUEST.set(COVER_REQUEST.get() + 1);
-+        let _ = sender.send(((request.0, COVER_REQUEST.get()), rows, visible));
++        let _ = sender.send(((request.0, COVER_REQUEST.get()), rows));
 +    });
 +
 +    let weak = app.as_weak();
 +    std::thread::spawn(move || {
++        let mut known = std::collections::HashMap::<PathBuf, Option<PathBuf>>::new();
++        let mut library = None;
 +        while let Ok(first) = receiver.recv() {
-+            let (generation, rows, visible) = receiver.try_iter().last().unwrap_or(first);
-+            let ready: Vec<_> = rows.into_iter().filter(|(_, path)| path.is_file()).collect();
-+            if !visible.is_empty() && ready.len() < visible.len() {
-+                let _ = call_paths::<String>("visible", visible.iter().map(PathBuf::as_path));
++            let (generation, rows) = receiver.try_iter().last().unwrap_or(first);
++            if library != Some(generation.0) {
++                known.clear();
++                library = Some(generation.0);
 +            }
-+            for chunk in ready.chunks(4) {
-+                let ready = chunk.to_vec();
-+                let _ = weak.upgrade_in_event_loop(move |app| {
-+                    if generation != (LIBRARY_GENERATION.get(), COVER_REQUEST.get()) {
-+                        return;
-+                    }
++            let missing: Vec<_> = rows.iter().map(|r| &r.1)
++                .filter(|project| !known.contains_key(*project)).collect();
++            if !missing.is_empty() {
++                let Ok(paths) = call_paths::<Vec<Option<PathBuf>>>("preview-paths",
++                    missing.iter().map(|p| p.as_path())) else { continue };
++                known.extend(missing.into_iter().cloned().zip(paths));
++            }
++            for (index, project) in rows {
++                let Some(Some(path)) = known.get(&project) else { continue };
++                let Some(rgb) = preview::thumbnail(path) else { continue };
++                let cover = path.to_string_lossy().into_owned();
++                if weak.upgrade_in_event_loop(move |app| {
++                    if generation != (LIBRARY_GENERATION.get(), COVER_REQUEST.get()) { return; }
 +                    let model = app.get_layer_recordings();
-+                    for (index, cover) in ready {
-+                        let Some(mut row) = model.row_data(index) else { continue };
-+                        let Ok(image) = Image::load_from_path(&cover) else { continue };
-+                        row.cover = image;
-+                        touch_cover(&app, row.source_index as usize);
-+                        row.cover_loaded = true;
-+                        model.set_row_data(index, row);
-+                    }
-+                });
++                    let Some(mut row) = model.row_data(index) else { return };
++                    let pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&rgb, 160, 90);
++                    row.cover = Image::from_rgb8(pixels);
++                    row.cover_path = cover.into();
++                    touch_cover(&app, row.source_index as usize);
++                    row.cover_loaded = true;
++                    model.set_row_data(index, row);
++                }).is_err() { return; }
++                // Publish one cover at a time, independently of the user's list sort.
++                std::thread::sleep(Duration::from_millis(45));
 +            }
 +        }
 +    });
@@ -1870,6 +1877,7 @@ index 0000000..b3a1330
 +    profile_fps: Vec<String>,
 +    profile_rates: Vec<String>,
 +    profile_auto: Vec<i32>,
++    profile_pause: Vec<i32>,
 +    mic_options: Vec<i32>,
 +    layouts: Vec<i32>,
 +    groups: Vec<String>,
@@ -1880,7 +1888,6 @@ index 0000000..b3a1330
 +#[derive(Deserialize)]
 +struct Row {
 +    path: String,
-+    cover_path: String,
 +    name: String,
 +    details: String,
 +    created: String,
@@ -1928,6 +1935,7 @@ index 0000000..b3a1330
 +    app.set_layer_profile_fps(strings(library.profile_fps));
 +    app.set_layer_profile_rates(strings(library.profile_rates));
 +    app.set_layer_profile_auto(ModelRc::new(VecModel::from(library.profile_auto)));
++    app.set_layer_profile_pause(ModelRc::new(VecModel::from(library.profile_pause)));
 +    app.set_layer_mic_options(ModelRc::new(VecModel::from(library.mic_options)));
 +    app.set_layer_groups(strings(library.groups));
 +    app.set_layer_collections(strings(library.collections));
@@ -1938,7 +1946,6 @@ index 0000000..b3a1330
 +        .map(|(index, row)| LayerRecording {
 +            source_index: index as i32,
 +            path: row.path.into(),
-+            cover_path: row.cover_path.into(),
 +            name: row.name.into(),
 +            details: row.details.into(),
 +            application: row.application.into(),
@@ -1953,6 +1960,7 @@ index 0000000..b3a1330
 +    COVER_ROWS.with_borrow_mut(VecDeque::clear);
 +    app.set_layer_library(ModelRc::new(VecModel::from(rows)));
 +    filter_library(&app);
++
 +}
 +
 +fn filter_library(app: &App) {
@@ -1983,6 +1991,29 @@ index 0000000..b3a1330
 +        let name = format!("{} {} {}", row.name, row.application, row.notes).to_lowercase();
 +        terms.iter().all(|term| name.contains(term) || row.created.contains(term))
 +    })));
++
++    // Publish rows immediately. Coalesce typing and pass the final visible order
++    // over stdin, so long archives never hit the operating system's argv limit.
++    let generation = LIBRARY_GENERATION.get();
++    let weak = app.as_weak();
++    slint::Timer::single_shot(Duration::from_millis(180), move || {
++        if generation != LIBRARY_GENERATION.get() { return; }
++        let Some(app) = weak.upgrade() else { return };
++        let order = app.get_layer_recordings().iter().map(|r| r.path.to_string()).collect::<Vec<_>>();
++        std::thread::spawn(move || {
++            use std::process::Stdio;
++            let Some(root) = std::env::var_os("LAYER_STUDIO_ROOT") else { return };
++            let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
++            if let Ok(mut child) = Command::new(python).current_dir(root)
++                .args(["-m", "layer_core.previews", "ordered", &std::process::id().to_string()])
++                .stdin(Stdio::piped()).spawn() {
++                if let Some(pipe) = child.stdin.take() {
++                    let _ = serde_json::to_writer(std::io::BufWriter::new(pipe), &order);
++                }
++                let _ = child.wait();
++            }
++        });
++    });
 +}
 +
 +pub fn open_dropped_project(paths: &[PathBuf]) -> bool {
@@ -2125,10 +2156,10 @@ index 0000000..b3a1330
 +}
 diff --git a/src/crates/concat/src/layer/preview.rs b/src/crates/concat/src/layer/preview.rs
 new file mode 100644
-index 0000000..09f0c0d
+index 0000000..02777bd
 --- /dev/null
 +++ b/src/crates/concat/src/layer/preview.rs
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,67 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//! Decode one cached contact sheet on the hover thread, never the recording.
 +use image::{ImageFormat, ImageReader, RgbImage};
@@ -2174,6 +2205,27 @@ index 0000000..09f0c0d
 +                .into_raw(),
 +        )
 +    }
++}
++
++// Open the cache on the reader thread. A slow disk or JPEG decode must not
++// block selection, opening a project or scrolling the list.
++pub(super) fn thumbnail(path: &Path) -> Option<Vec<u8>> {
++    let file = fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++        .open(path)
++        .ok()?;
++    let meta = file.metadata().ok()?;
++    if !meta.is_file() || meta.len() > 256 * 1024 {
++        return None;
++    }
++    let mut bytes = Vec::new();
++    file.take(256 * 1024).read_to_end(&mut bytes).ok()?;
++    let reader = || ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg);
++    if reader().into_dimensions().ok()? != (160, 90) {
++        return None;
++    }
++    Some(reader().decode().ok()?.into_rgb8().into_raw())
 +}
 diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
 index c2ffdef..0d26ed2 100644
@@ -2553,7 +2605,7 @@ index 65209bd..50888dd 100644
          editor.set_frame_rate(self.frame_rate());
          editor.set_tool(self.lanes.tool);
 diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
-index 0276ce8..80dcf4c 100644
+index 0276ce8..e06f816 100644
 --- a/src/crates/concat/ui/app.slint
 +++ b/src/crates/concat/ui/app.slint
 @@ -65,6 +65,8 @@ import {
@@ -2574,7 +2626,7 @@ index 0276ce8..80dcf4c 100644
  // Re-exported so main.rs can reach the globals and the struct.
  import {
      KeyEditor,
-@@ -193,7 +197,67 @@ export {
+@@ -193,7 +197,69 @@ export {
      NewVoiceData,
  }
  export component App inherits Window {
@@ -2611,12 +2663,14 @@ index 0276ce8..80dcf4c 100644
 +    in property <string> layer-storage;
 +    in property <string> layer-recovery;
 +    in property <string> layer-exporting;
++    in property <string> layer-cache-warning;
 +    callback layer-pick-spool();
 +    callback layer-storage-action(string);
 +    in property <[string]> layer-profiles;
 +    in property <[string]> layer-profile-fps;
 +    in property <[string]> layer-profile-rates;
 +    in property <[int]> layer-profile-auto;
++    in property <[int]> layer-profile-pause;
 +    in property <[int]> layer-mic-options;
 +    in property <[int]> layer-layouts;
 +    in property <[string]> layer-groups;
@@ -2643,7 +2697,7 @@ index 0276ce8..80dcf4c 100644
      // The taskbar's and Alt-Tab's picture on Windows, and the window
      // list's on X11. A Mac takes its Dock icon from the bundle and ignores
      // this; the .exe's own, for Explorer, is embedded by build.rs.
-@@ -232,6 +296,7 @@ export component App inherits Window {
+@@ -232,6 +298,7 @@ export component App inherits Window {
      // until a press lands on a pane's floor. Each of those teardowns hands
      // the focus back here on the way out.
      changed on-start => {
@@ -2651,7 +2705,7 @@ index 0276ce8..80dcf4c 100644
          if (!root.on-start) {
              keys.focus();
          }
-@@ -381,6 +446,7 @@ export component App inherits Window {
+@@ -381,6 +448,7 @@ export component App inherits Window {
      callback export-browse();
      callback export-rate-changed(index: int);
      callback export-codec-changed(index: int);
@@ -2659,7 +2713,7 @@ index 0276ce8..80dcf4c 100644
      callback export-ten-bit-changed(on: bool);
      callback export-hdr-changed(on: bool);
      callback export-bitrate-changed(mbps: float);
-@@ -689,6 +755,13 @@ export component App inherits Window {
+@@ -689,6 +757,13 @@ export component App inherits Window {
                  }
                  return reject;
              }
@@ -2673,7 +2727,7 @@ index 0276ce8..80dcf4c 100644
              if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                      event.modifiers.control, event.modifiers.meta, root.on-start)) {
                  return accept;
-@@ -716,6 +789,11 @@ export component App inherits Window {
+@@ -716,6 +791,11 @@ export component App inherits Window {
                  minimal: root.on-start;
                  deep: root.on-start;
                  project-name: root.project-name;
@@ -2685,7 +2739,7 @@ index 0276ce8..80dcf4c 100644
                  status: root.project-status;
  
                  // Gate on the popup: click-outside / Escape close it without
-@@ -749,7 +827,55 @@ export component App inherits Window {
+@@ -749,7 +829,57 @@ export component App inherits Window {
                  export-clicked => { root.export-clicked(); }
              }
  
@@ -2711,12 +2765,14 @@ index 0276ce8..80dcf4c 100644
 +                storage: root.layer-storage;
 +                recovery: root.layer-recovery;
 +                exporting: root.layer-exporting;
++                cache-warning: root.layer-cache-warning;
 +                pick-spool => { root.layer-pick-spool(); }
 +                storage-action(action) => { root.layer-storage-action(action); }
 +                profiles: root.layer-profiles;
 +                profile-fps: root.layer-profile-fps;
 +                profile-rates: root.layer-profile-rates;
 +                profile-auto: root.layer-profile-auto;
++                profile-pause: root.layer-profile-pause;
 +                mic-options: root.layer-mic-options;
 +                layouts: root.layer-layouts;
 +                groups: root.layer-groups;
@@ -2742,7 +2798,7 @@ index 0276ce8..80dcf4c 100644
                  vertical-stretch: 1;
  
                  recents: root.recents;
-@@ -776,7 +902,16 @@ export component App inherits Window {
+@@ -776,7 +906,16 @@ export component App inherits Window {
              // nothing is passed to it: it is a box with four seats in it, and
              // the views inside those seats reach the state directly. See
              // editor.slint.
@@ -2760,7 +2816,7 @@ index 0276ce8..80dcf4c 100644
                  vertical-stretch: 1;
              }
          }
-@@ -924,6 +1059,8 @@ export component App inherits Window {
+@@ -924,6 +1063,8 @@ export component App inherits Window {
          width: root.width;
          height: root.height - root.sheets-top;
          data: root.export;
@@ -2895,10 +2951,10 @@ index 3581419..bde21fe 100644
          }
 diff --git a/src/crates/concat/ui/layer-archive.slint b/src/crates/concat/ui/layer-archive.slint
 new file mode 100644
-index 0000000..cbf1ebf
+index 0000000..7a174f1
 --- /dev/null
 +++ b/src/crates/concat/ui/layer-archive.slint
-@@ -0,0 +1,738 @@
+@@ -0,0 +1,783 @@
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +import { Button as KeyboardButton, CheckBox, ComboBox, ListView, LineEdit } from "std-widgets.slint";
@@ -2949,12 +3005,14 @@ index 0000000..cbf1ebf
 +    in property <string> storage;
 +    in property <string> recovery;
 +    in property <string> exporting;
++    in property <string> cache-warning;
 +    callback pick-spool();
 +    callback storage-action(string);
 +    in property <[string]> profiles;
 +    in property <[string]> profile-fps;
 +    in property <[string]> profile-rates;
 +    in property <[int]> profile-auto;
++    in property <[int]> profile-pause;
 +    in property <[int]> mic-options;
 +    private property <bool> tuning;
 +    in property <[int]> layouts;
@@ -3139,6 +3197,7 @@ index 0000000..cbf1ebf
 +                            fps.text = root.profile-fps[i];
 +                            rate.text = root.profile-rates[i];
 +                            auto-replay.checked = root.profile-auto[i] == 1;
++                            pause-previews.checked = root.profile-pause[i] == 1;
 +                        }
 +                    }
 +                    app-name := LineEdit { placeholder-text: "App or game name"; horizontal-stretch: 1; }
@@ -3150,17 +3209,18 @@ index 0000000..cbf1ebf
 +                HorizontalLayout {
 +                    spacing: 10px;
 +                    cross-axis-alignment: center;
++                    pause-previews := Button { label: "Pause previews while open"; in-out property <bool> checked; glyph: self.checked ? Glyph.check : Glyph.none; primary: self.checked; clicked => { self.checked = !self.checked; } }
 +                    auto-replay := Button { label: "Start replay when focused"; in-out property <bool> checked; glyph: self.checked ? Glyph.check : Glyph.none; primary: self.checked; clicked => { self.checked = !self.checked; } }
 +                    Rectangle { horizontal-stretch: 1; }
 +                    KeyboardButton {
 +                        text: "Remove profile";
 +                        enabled: !root.busy && picker.current-index > 0 && app-name.text == picker.current-value && root.profile-auto[picker.current-index] >= 0;
-+                        clicked => { root.organize("profile-remove", app-name.text, ""); picker.current-index = 0; app-name.text = ""; fps.text = ""; rate.text = ""; auto-replay.checked = false; }
++                        clicked => { root.organize("profile-remove", app-name.text, ""); picker.current-index = 0; app-name.text = ""; fps.text = ""; rate.text = ""; auto-replay.checked = false; pause-previews.checked = false; }
 +                    }
 +                    Button {
 +                        label: "Save profile"; primary: true;
-+                        enabled: !root.busy && app-name.text != "" && (fps.text != "" || rate.text != "" || auto-replay.checked);
-+                        clicked => { root.organize("profile", app-name.text, fps.text + "," + rate.text + (auto-replay.checked ? ",1" : ",0")); }
++                        enabled: !root.busy && app-name.text != "" && (fps.text != "" || rate.text != "" || auto-replay.checked || pause-previews.checked);
++                        clicked => { root.organize("profile", app-name.text, fps.text + "," + rate.text + (auto-replay.checked ? ",1" : ",0") + (pause-previews.checked ? ",1" : ",0")); }
 +                    }
 +                }
 +                Text {
@@ -3289,15 +3349,56 @@ index 0000000..cbf1ebf
 +                        current-index: root.layouts[4];
 +                        selected(value) => { root.organize("preview_mode", value, ""); }
 +                    }
++                    ComboBox {
++                        width: 170px;
++                        enabled: !root.busy;
++                        model: ["Animate on hover", "Still image"];
++                        current-index: root.layouts[5];
++                        selected(value) => { root.organize("preview_style", value, ""); }
++                    }
 +                    Text {
-+                        text: root.layouts[4] == 2 ? "Slower. Previews load when you open the archive."
-+                            : root.layouts[4] == 1 ? "Prepared when Layer starts. Cleared on logout."
-+                            : "Recommended. Waits if the CPU or GPU is busy.";
++                        text: root.layouts[4] == 2 ? "Slower on each launch."
++                            : root.layouts[4] == 1 ? "Cleared on logout."
++                            : "Recommended. Waits when busy.";
 +                        color: Theme.fg-muted;
 +                        horizontal-stretch: 1;
 +                        min-width: 0px;
 +                        wrap: word-wrap;
 +                    }
++                }
++                HorizontalLayout {
++                    spacing: 10px;
++                    cross-axis-alignment: center;
++                    Text { text: "Cache limits"; color: Theme.fg; width: 104px; font-weight: Theme.weight-title; }
++                    Text { text: "Disk"; color: Theme.fg-muted; }
++                    disk-limit := LineEdit {
++                        enabled: !root.busy && root.layouts[8] == 0;
++                        width: 76px;
++                        private property <string> initial: "\{root.layouts[6]}";
++                        text: self.initial;
++                        changed initial => { self.text = self.initial; }
++                    }
++                    Text { text: "MiB"; color: Theme.fg-muted; }
++                    Button {
++                        label: "Smart Scale"; primary: root.layouts[8] == 1;
++                        glyph: root.layouts[8] == 1 ? Glyph.check : Glyph.none;
++                        enabled: !root.busy;
++                        clicked => { root.organize("preview_smart_scale", root.layouts[8] == 1 ? "off" : "on", ""); }
++                    }
++                    Text { text: "RAM"; color: Theme.fg-muted; }
++                    ram-limit := LineEdit {
++                        width: 76px;
++                        private property <string> initial: "\{root.layouts[7]}";
++                        text: self.initial;
++                        changed initial => { self.text = self.initial; }
++                    }
++                    Text { text: "MiB"; color: Theme.fg-muted; }
++                    KeyboardButton {
++                        text: "Apply";
++                        enabled: !root.busy && (disk-limit.text != disk-limit.initial || ram-limit.text != ram-limit.initial);
++                        clicked => { root.organize("preview_limits", disk-limit.text, ram-limit.text); }
++                    }
++                    Text { text: root.layouts[8] == 1 ? "No disk limit. RAM stays capped." : "Oldest previews go first."; color: Theme.fg-muted; horizontal-stretch: 1; wrap: word-wrap; min-width: 0px; }
 +                }
 +                HorizontalLayout {
 +                    spacing: 10px;
@@ -3412,7 +3513,7 @@ index 0000000..cbf1ebf
 +                selected(value) => { root.organize("sort", value, ""); }
 +            }
 +            Text {
-+                text: root.exporting != "" ? root.exporting : root.trash ? "Files stay on disk" : root.collections.length > 1 ? "Drag recordings to a folder" : "Create a virtual folder in Folders…";
++                text: root.cache-warning != "" ? root.cache-warning : root.exporting != "" ? root.exporting : root.trash ? "Files stay on disk" : root.collections.length > 1 ? "Drag recordings to a folder" : "Create a virtual folder in Folders…";
 +                horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; color: Theme.fg-muted;
 +            }
 +        }
@@ -3532,7 +3633,7 @@ index 0000000..cbf1ebf
 +                                    width: 108px;
 +                                    Rectangle {
 +                                        height: 61px;
-+                                        private property <bool> sampling: hit.has-hover && !hit.pressed && !root.busy && root.dragging == ""
++                                        private property <bool> sampling: root.layouts[5] == 0 && hit.has-hover && !hit.pressed && !root.busy && root.dragging == ""
 +                                            && hit.mouse-x >= self.absolute-position.x - hit.absolute-position.x
 +                                            && hit.mouse-x < self.absolute-position.x - hit.absolute-position.x + self.width;
 +                                        private property <int> step: 0;

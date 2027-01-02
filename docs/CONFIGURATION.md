@@ -12,9 +12,13 @@ The default file is `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. `LAYER
 | `recording_layout` | `application` | Parent folders for new sessions. Choose `flat`, `application`, `date` or `application-date`. |
 | `export_layout` | `flat` | Same choices, applied independently to exports using the recording date. |
 | `group_by_app` | `true` | Include application groups in the archive filter. |
+| `preview_style` | `animated` | Animate on hover, or use `still` to store just the cover. |
+| `preview_disk_mib` | `512` | Disk preview limit in MiB (1 to 65536). |
+| `preview_ram_mib` | `96` | Preview limit for each RAM mode in MiB (1 to 4096). |
+| `preview_smart_scale` | `false` | Keep disk previews without a fixed quota. The RAM limit still applies. |
 | `preview_mode` | `disk` | Archive previews. Choose `disk`, `ram` or `menu`. |
 | `cover_frame` | `first` | Use `first` or `last` for small JPEG previews. |
-| `application_profiles` | `{}` | Per-app FPS, video bitrate and replay on focus. |
+| `application_profiles` | `{}` | Per-app FPS, bitrate, replay on focus and preview pausing. |
 | `mic_denoise` | `false` | Apply noise reduction to microphone tracks on first import. |
 | `mic_normalize` | `false` | Apply loudness normalization to microphone tracks on first import. |
 | `fps` | `60` | Capture FPS, integer 1–240. High rates need suitable hardware. |
@@ -57,13 +61,19 @@ In **Folders… → Previews**, choose when Layer prepares the cover and the 20 
 
 | Option | When previews are prepared | Where they live |
 | --- | --- | --- |
-| After saving · Disk (`disk`, default) | After saving a recording or replay. Missing previews are filled in at startup. | `$XDG_CACHE_HOME/katman/archive-previews-v1` (normally under `~/.cache`), up to 512 MiB |
-| At startup · RAM (`ram`) | When the Layer recorder starts and when new clips are saved | Session runtime directory, up to 96 MiB |
-| On archive open · RAM (`menu`) | Only after you open the archive. Expect a wait each time you launch the app. | Window-specific runtime cache, up to 96 MiB |
+| After saving · Disk (`disk`, default) | After saving a recording or replay. Missing previews are filled in at startup. | `$XDG_CACHE_HOME/katman/archive-previews-v1` (normally under `~/.cache`), 512 MiB by default |
+| At startup · RAM (`ram`) | When the Layer recorder starts and when new clips are saved | Session runtime directory, 96 MiB by default |
+| On archive open · RAM (`menu`) | Only after you open the archive. Expect a wait each time you launch the app. | Window-specific runtime cache, 96 MiB by default |
+
+The list is usable before the first image appears. The worker follows the current list from top to bottom. Sorting, filtering or searching changes the pending order after the current job. When the recorder starts without an open archive, missing previews are prepared newest first.
+
+Use **Cache limits** in **Folders…** to change both limits. At 90% of the disk quota, Layer shows a warning in the archive and requests a desktop notification. Once usage drops below 85%, the next crossing can notify again. At capacity, the earliest recording loses its cached preview first, regardless of the list order. The recording stays in the archive. **Smart Scale** disables the disk quota and its warning. Preview generation on disk stops below 1 GiB free and retries on the next archive refresh or save.
+
+In **Profiles**, select the game, turn on **Pause previews while open** and save. This sets `pause_previews` on that application profile. The worker checks process names and, on Hyprland or Sway, window classes, including background windows. A game whose process and window names differ from the profile may go undetected. Existing covers remain usable. Disabling this option leaves the load checks in place.
 
 The RAM modes use the Linux user runtime directory (normally tmpfs), with a fallback to `/dev/shm` when XDG_RUNTIME_DIR is unset. Switching modes leaves existing disk previews available if you switch back. You can remove the disk preview directory while Layer is closed. Original media and project files are separate.
 
-One low-priority worker decodes on the CPU. It checks system CPU usage, available memory and GPU utilization where exposed by DRM or NVIDIA NVML. At 90% CPU or GPU load, or below 768 MiB available memory, it defers new work and pauses an active decode. It waits for two samples below 82% with enough memory to resume. If no GPU counters are available, CPU and memory checks still apply. Visible rows and new saves take priority over older clips. Long recordings use nearby keyframes so the worker can skip most of the video.
+One low-priority worker decodes on the CPU. It checks system CPU usage, available memory and GPU utilization where exposed by DRM or NVIDIA NVML. At 90% CPU or GPU load, or below 768 MiB available memory, it defers new work and pauses an active decode. It waits for two samples below 82% with enough memory to resume. If no GPU counters are available, CPU and memory checks still apply. Long recordings use nearby keyframes so the worker can skip most of the video.
 
 ## Memory and storage
 
@@ -233,7 +243,7 @@ Run `layer app-name` to check the name reported by your desktop. Add a key like 
   "application_profiles": {
     "Discord": {"fps": 30, "bitrate": 7000},
     "Firefox": {"fps": 30},
-    "ExampleGame": {"on_focus": true, "fps": 60}
+    "ExampleGame": {"on_focus": true, "fps": 60, "pause_previews": true}
   }
 }
 ```

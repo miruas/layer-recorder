@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Resource sampling only while there is preview work to do."""
 import ctypes
+import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -88,10 +90,74 @@ class GpuLoad:
             self.nvml = None
 
 
+def running_names():
+    """Check window classes and process names, including background games."""
+    from .identity import application_label, _tree_nodes
+    from .platform_capture import desktop_provider
+
+    provider = desktop_provider()
+    try:
+        if provider == "hyprland":
+            clients = json.loads(subprocess.check_output(["hyprctl", "-j", "clients"],
+                                 stderr=subprocess.DEVNULL, timeout=0.4))
+        elif provider == "sway":
+            tree = json.loads(subprocess.check_output(["swaymsg", "-t", "get_tree"],
+                              stderr=subprocess.DEVNULL, timeout=0.4))
+            clients = _tree_nodes(tree)
+        else:
+            clients = ()
+        for client in clients:
+            label = application_label(client)
+            if label:
+                yield label.casefold()
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+        pass
+    # Wine games can outlive their focused window. Read only this user's
+    # process names, never command lines, titles or environment variables.
+    uid = os.getuid()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            path = Path("/proc", pid, "comm")
+            if path.stat().st_uid != uid:
+                continue
+            name = path.read_text(errors="replace").strip()
+            yield name.casefold()
+            label = application_label({"class": name})
+            if label:
+                yield label.casefold()
+        except OSError:
+            continue
+
+
+class GamePause:
+    """Only poll while there is queued work and at least one opted-in profile."""
+    def __init__(self, config):
+        self.names = set()
+        self.update(config)
+
+    def update(self, config):
+        names = {name.casefold() for name, profile in config["application_profiles"].items()
+                 if profile.get("pause_previews")}
+        if names != self.names:
+            self.names = names
+            self.next_check = 0
+
+    def __call__(self):
+        if not self.names:
+            return False
+        if time.monotonic() >= self.next_check:
+            self.paused = any(name in self.names for name in running_names())
+            self.next_check = time.monotonic() + 1.25
+        return self.paused
+
+
 class LoadGate:
     """Pause decoding under pressure. Require two cool samples before resuming."""
     def __init__(self, current):
         self.current = current
+        self.pause = None
         self.gpu = GpuLoad()
         self.cpu = cpu_sample()
         self.next_check = time.monotonic() + 0.25
@@ -103,7 +169,7 @@ class LoadGate:
         sample = cpu_sample()
         cpu = cpu_percent(self.cpu, sample)
         self.cpu = sample
-        peak = max(cpu, self.gpu.peak())
+        peak = 100 if self.pause and self.pause() else max(cpu, self.gpu.peak())
         if peak >= 90 or available_kib() < 768 * 1024:
             self.cool = 0
         elif self.cool < 2:

@@ -94,7 +94,16 @@ def organize(settings_file, command):
     if key in ("profile", "profile-remove", "mic-defaults"):
         from .profiles import update
         return update(settings_file, key, value, target)
-    options = {"recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
+    if key == "preview_limits":
+        if not all(re.fullmatch(r"[0-9]{1,5}", text.strip()) for text in (value, target)):
+            raise ValueError("Enter both cache limits in whole MiB.")
+        raw = json.loads(settings_file.read_text()) if settings_file.is_file() else {}
+        raw.update(preview_disk_mib=int(value), preview_ram_mib=int(target))
+        validate_config(raw)
+        return atomic_json(settings_file, raw)
+    options = {"preview_smart_scale": {"on": True, "off": False},
+               "preview_style": {"Animate on hover": "animated", "Still image": "still"},
+               "recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "export_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "group_by_app": {"Group by app": True, "Hide app groups": False},
                "preview_mode": {"After saving · Disk": "disk", "At startup · RAM": "ram",

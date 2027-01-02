@@ -32,7 +32,7 @@ Under **Audio**, you can adjust the volume, reduce noise or normalize loudness p
 
 Open **Folders…** to pick separate locations for recordings, temporary files and exports. You might keep projects grouped by game and send every exported MP4 to one folder. Sorting clips into virtual folders only updates an index.
 
-Switch to **List with covers** and move the pointer across a cover to skim a recording. Layer prepares these previews after saving, once the system has some headroom. **Folders… → Previews** also lets you keep them in RAM.
+Switch to **List with covers** and move the pointer across a cover to skim a recording. Layer prepares these previews after saving, once the system has some headroom. In **Folders…**, you can switch to still images, keep previews in RAM or set a disk limit. If you want Layer to wait until you quit a game, enable **Pause previews while open** in its profile.
 
 A recording folder contains `project.katman` and the media it references. If you back up a recording, copy the whole folder. The [editing guide](docs/USAGE.md) explains where the editor saves its timeline separately.
 

@@ -48,7 +48,6 @@ def recordings():
     except (ValueError, OSError):
         pass
     result = []
-    preview_dir = previews.folder(cfg["preview_mode"], os.getppid())
     for path in previews.projects(library):
         try:
             st = path.lstat()
@@ -58,7 +57,6 @@ def recordings():
             key = str(path.absolute())
             entry = old.get(key)
             if (not isinstance(entry, dict) or entry.get("stamp") != stamp or not valid_entry(entry)
-                    or not isinstance(entry.get("videos"), list)
                     or (order == "Largest" and not isinstance(entry.get("media_files"), list))):
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
@@ -68,7 +66,7 @@ def recordings():
                 created = data.get("created")
                 name = data.get("name")
                 audio = sum(source["type"] == "audio" for source in data["sources"])
-                entry = dict(stamp=stamp, videos=previews.videos(data), ref=folders.reference(path, data),
+                entry = dict(stamp=stamp, ref=folders.reference(path, data),
                              application=folders.application(data), seconds=seconds,
                              name=name if isinstance(name, str) and name else path.parent.name,
                              created=created if isinstance(created, str) else "",
@@ -102,7 +100,6 @@ def recordings():
                     except (OSError, ValueError, RuntimeError, TypeError):
                         continue
                 row.update(size=total, details=f"{total / 2**20:.1f} MiB · {row['details']}")
-            row["cover_path"], _ = previews.target(path, entry, preview_dir, cfg["cover_frame"])
             row.pop("videos", None)
             row.pop("media_files", None)
             result.append(row)
@@ -113,7 +110,8 @@ def recordings():
             atomic_json(cache_path, current)
         except OSError:
             pass
-    result.sort(key=lambda row: (row["created"], row["path"]), reverse=order != "Oldest")
+    result.sort(key=lambda row: (previews.created_ns(row["created"], 0), row["path"]),
+                reverse=order != "Oldest")
     if order in ("Longest", "Largest"):
         result.sort(key=lambda row: row["size" if order == "Largest" else "seconds"], reverse=True)
     elif order in ("Name", "Application"):
@@ -138,7 +136,9 @@ def recordings():
             "exports": str(Path(cfg["exports"]).expanduser()),
             "layouts": [LAYOUTS.index(cfg["recording_layout"]), LAYOUTS.index(cfg["export_layout"]),
                         int(not cfg["group_by_app"]), int(cfg["cover_frame"] == "last"),
-                        PREVIEW_MODES.index(cfg["preview_mode"])]}
+                        PREVIEW_MODES.index(cfg["preview_mode"]), int(cfg["preview_style"] == "still"),
+                        cfg["preview_disk_mib"], cfg["preview_ram_mib"],
+                        int(cfg["preview_smart_scale"])]}
 
 
 def set_library(path):
@@ -266,9 +266,8 @@ def main():
     operation, *args = sys.argv[1:]
     if operation == "recordings" and not args:
         output = recordings()
-    elif operation == "visible" and 1 <= len(args) <= 32:
-        previews.request_archive(args)
-        output = ""
+    elif operation == "preview-paths" and 1 <= len(args) <= 32:
+        output = previews.paths(args, load_settings(SETTINGS_FILE), os.getppid())
     elif operation == "cover" and len(args) == 1:
         output = recording_cover(args[0])
     elif operation == "covers" and 1 <= len(args) <= 4:
@@ -319,12 +318,6 @@ def main():
         output = ""
     else:
         raise ValueError("Unsupported Layer action.")
-    if (isinstance(output, dict) and "rows" in output
-            and any(row["cover_path"] and not Path(row["cover_path"]).is_file() for row in output["rows"])):
-        try:
-            previews.request_archive()
-        except OSError:
-            pass  # The archive remains usable if the cache is unavailable.
     print(json.dumps(output, ensure_ascii=False))
 
 

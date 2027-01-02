@@ -18,6 +18,7 @@ def controls(cfg, applications):
         "profiles": ["New profile", *ordered],
         "profile_fps": ["", *(str(v.get("fps", "")) for v in values)],
         "profile_rates": ["", *(str(v.get("bitrate", "")) for v in values)],
+        "profile_pause": [0, *(int(v.get("pause_previews", False)) for v in values)],
         "profile_auto": [-1, *(int(v.get("on_focus", False)) if v else -1 for v in values)],
         "mic_options": [int(cfg["mic_denoise"]), int(cfg["mic_normalize"])],
     }
@@ -41,9 +42,9 @@ def update(path, action, name, payload):
                 raise ValueError("Profile no longer exists. Refresh the archive.")
             del profiles[key]
         elif action == "profile":
-            if not re.fullmatch(r"[0-9]{0,3},[0-9]{0,6},[01]", payload):
+            if not re.fullmatch(r"[0-9]{0,3},[0-9]{0,6},[01](?:,[01])?", payload):
                 raise ValueError("Use whole numbers for FPS and kbps.")
-            fps, bitrate, auto = payload.split(",")
+            fps, bitrate, auto, *pause = payload.split(",")
             options = {}
             if fps:
                 options["fps"] = int(fps)
@@ -51,6 +52,8 @@ def update(path, action, name, payload):
                 options["bitrate"] = int(bitrate)
             if auto == "1":
                 options["on_focus"] = True
+            if (pause[0] == "1" if pause else profiles.get(key, {}).get("pause_previews")):
+                options["pause_previews"] = True
             profiles[key] = options
         else:
             raise ValueError("Unknown profile action.")

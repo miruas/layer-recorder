@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """A short-lived, serialized queue for archive covers and hover contact sheets."""
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -13,9 +14,9 @@ import subprocess
 import sys
 import tempfile
 
-from .common import APP, CACHE, RUNTIME, SETTINGS_FILE, atomic_json, load_project
+from .common import CACHE, RUNTIME, SETTINGS_FILE, atomic_json
 from .configuration import load_settings
-from .preview_load import LoadGate
+from .preview_load import GamePause, LoadGate
 
 QUEUE = RUNTIME / "preview-queue"
 FRAME = 160 * 90 * 3
@@ -101,18 +102,192 @@ def sheet(gate, media, start, duration, out):
                            "-i", "-", "-vf", tile] + JPEG, out, source=frames)
 
 
-def render(project, directory, frame, gate):
+def created_ns(created, fallback):
+    try:
+        return int(datetime.fromisoformat(created).timestamp() * 1_000_000_000)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return fallback
+
+
+def manifest(project):
     info = project.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024**2:
+        raise ValueError("Invalid recording manifest")
+    data = json.loads(project.read_bytes())
+    if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
+        raise ValueError("Unsupported recording")
+    return data, info
+
+
+def paths(names, cfg, owner):
+    """Resolve only visible covers, after the recording list is on screen."""
+    directory = folder(cfg["preview_mode"], owner)
+    result = []
+    for name in names:
+        try:
+            path = Path(name)
+            data, info = manifest(path)
+            entry = dict(stamp=stamp(info), videos=videos(data))
+            cover, _ = target(path, entry, directory, cfg["cover_frame"])
+            result.append(cover or None)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            result.append(None)
+    return result
+
+
+def allocated(path):
+    info = path.lstat()
+    return max(info.st_size, info.st_blocks * 512)
+
+
+MIB = 1024**2
+DISK_RESERVE = 1024 * MIB
+WARNING = RUNTIME / "preview-warning.json"
+
+
+def disk_warning(used, limit, free):
+    """One notification per threshold crossing, with an archive fallback."""
+    if free < DISK_RESERVE:
+        message = "Previews paused. Less than 1 GiB free on the cache disk."
+    elif limit is not None and used >= limit * 0.90:
+        message = f"Preview cache near its {limit // MIB} MiB limit. Oldest previews go first."
+    else:
+        if WARNING.exists():
+            prior = WARNING.read_text()
+            if limit is None or used < limit * 0.85 or f"{limit // MIB} MiB" not in prior:
+                WARNING.unlink(missing_ok=True)
         return
-    path, data = load_project(project)
+    try:
+        if json.loads(WARNING.read_text()) == message:
+            return
+    except (ValueError, OSError):
+        pass
+    atomic_json(WARNING, message)
+    try:
+        subprocess.run(["notify-send", "-a", "Layer", "Layer previews", message],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+class CacheFull(Exception):
+    """The next older recording would displace a newer recording."""
+
+
+class Budget:
+    """Account for each cover and optional sheet as a single eviction unit."""
+    def __init__(self, directory, limit, animated):
+        self.directory = directory
+        self.limit = limit
+        self.animated = animated
+        self.used = 0
+        self.entries = {}
+        for path in directory.glob("*.jpg"):
+            if not re.fullmatch(r"[0-9a-f]{64}(?:\.sheet)?\.jpg", path.name):
+                continue
+            if path.is_symlink():
+                continue
+            cover = directory / (path.name[:64] + ".jpg")
+            if path != cover and (not animated or not cover.is_file()):
+                path.unlink(missing_ok=True)
+                continue
+            if path == cover and path.is_file():
+                sheet = cover.with_suffix(".sheet.jpg")
+                size = allocated(cover)
+                if animated and sheet.is_file():
+                    size += allocated(sheet)
+                self.entries[cover] = (cover.stat().st_mtime_ns, size)
+                self.used += size
+        # A full cache must not repeatedly decode evicted older clips on
+        # each refresh. Reset the boundary when capacity or contents change.
+        self.boundary = directory / ".full.json"
+        self.full = False
+        self.oldest = None
+        try:
+            self.full = limit is not None and json.loads(self.boundary.read_text()) == self.signature()
+        except (ValueError, OSError):
+            pass
+        if limit is not None and self.used > limit:
+            self.evict(self.used - limit)
+        if self.full:
+            self.update_boundary()
+
+    def signature(self):
+        return [self.limit, self.animated, self.used, len(self.entries)]
+
+    def update_boundary(self):
+        self.oldest = min((date for date, _ in self.entries.values()), default=None)
+
+    def finish(self):
+        if self.full:
+            try:
+                if json.loads(self.boundary.read_text()) == self.signature():
+                    return
+            except (ValueError, OSError):
+                pass
+            atomic_json(self.boundary, self.signature())
+        else:
+            self.boundary.unlink(missing_ok=True)
+
+    def evict(self, needed, before=None, keep=None):
+        victims = []
+        for path, (date, size) in sorted(self.entries.items(), key=lambda item: item[1][0]):
+            if path == keep:
+                continue
+            if before is not None and date > before:
+                break
+            victims.append(path)
+            needed -= size
+            if needed <= 0:
+                break
+        self.full = True
+        if needed > 0:
+            self.update_boundary()
+            raise CacheFull
+        for path in victims:
+            path.unlink(missing_ok=True)
+            path.with_suffix(".sheet.jpg").unlink(missing_ok=True)
+            self.used -= self.entries.pop(path)[1]
+
+    def publish(self, cover, date, thumb, atlas):
+        strip = cover.with_suffix(".sheet.jpg")
+        size = allocated(thumb) + (allocated(atlas) if atlas else 0)
+        previous = self.entries.get(cover, (0, 0))[1]
+        needed = self.used + size - previous - self.limit if self.limit is not None else 0
+        if needed > 0:
+            self.evict(needed, before=date, keep=cover)
+        # Preserve capture order across restarts, even when old clips are rebuilt.
+        if thumb != cover:
+            os.utime(thumb, ns=(date, date), follow_symlinks=False)
+        if atlas:
+            atlas.replace(strip)
+        if thumb != cover:
+            thumb.replace(cover)
+        self.entries[cover] = (date, size)
+        self.used += size - previous
+        if self.full:
+            self.update_boundary()
+
+
+def prune(directory, limit):
+    return Budget(directory, limit, animated=True).used
+
+
+def render(project, budget, frame, gate):
+    data, info = manifest(project)
     entry = dict(stamp=stamp(info), videos=videos(data))
+    directory = budget.directory
     cover, name = target(project, entry, directory, frame)
     if not cover:
         return
     cover = Path(cover)
     strip = cover.with_suffix(".sheet.jpg")
-    if cover.is_file() and strip.is_file():
+    if cover.is_symlink() or strip.is_symlink():
+        return
+    if cover.is_file() and (not budget.animated or strip.is_file()):
+        return
+    date = created_ns(data.get("created"), info.st_mtime_ns)
+    if budget.oldest is not None and date < budget.oldest:
         return
     source = next(s for s in data["sources"] if s["type"] == "video" and s["file"] == name)
     start, duration = float(source.get("trim_in", 0)), float(data["duration"])
@@ -121,69 +296,76 @@ def render(project, directory, frame, gate):
     available = float(source.get("media_duration") or 0) - start
     if available > 0:
         duration = min(duration, available)
-    media = (path.parent / name).resolve()
-    if not media.is_relative_to(path.parent):
+    media = (project.parent / name).resolve()
+    if not media.is_relative_to(project.parent.resolve()):
         return
     gate.wait()
+    if not gate.current():
+        raise InterruptedError
     with tempfile.TemporaryDirectory(dir=directory, prefix=".render-") as temp:
-        thumb, atlas = Path(temp) / "cover.jpg", Path(temp) / "sheet.jpg"
-        last = frame == "last"
-        with thumb.open("wb") as out:
-            seek = ["-sseof", "-1"] if last else ["-ss", str(start)]
-            gate.run(video_input(media, *seek) +
-                     ["-vf", SCALE + (",reverse" if last else "")] + JPEG, out)
-        if not thumb.stat().st_size:
-            return
-        with atlas.open("wb") as out:
-            sheet(gate, media, start, duration, out)
-        if (0 < atlas.stat().st_size <= 1024**2 and gate.current()
-                and stamp(project.lstat()) == entry["stamp"]
+        thumb = cover
+        if not thumb.is_file():
+            thumb = Path(temp) / "cover.jpg"
+            last = frame == "last"
+            with thumb.open("wb") as out:
+                seek = ["-sseof", "-1"] if last else ["-ss", str(start)]
+                gate.run(video_input(media, *seek) +
+                         ["-vf", SCALE + (",reverse" if last else "")] + JPEG, out)
+            if not thumb.stat().st_size:
+                return
+        atlas = None
+        if budget.animated:
+            atlas = Path(temp) / "sheet.jpg"
+            with atlas.open("wb") as out:
+                sheet(gate, media, start, duration, out)
+            if not 0 < atlas.stat().st_size <= 1024**2:
+                return
+        if (gate.current() and stamp(project.lstat()) == entry["stamp"]
                 and target(project, entry, directory, frame)[0] == str(cover)):
-            atlas.replace(strip)
-            thumb.replace(cover)  # Publish the visible cover last.
-            return (strip.stat().st_blocks + cover.stat().st_blocks) * 512
-
-
-def prune(directory, limit):
-    """Evict both files together. Never touch files outside our cache naming scheme."""
-    pairs = {}
-    for path in directory.glob("*.jpg"):
-        if not re.fullmatch(r"[0-9a-f]{64}(?:\.sheet)?\.jpg", path.name):
-            continue
-        info = path.lstat()
-        pairs.setdefault(path.name[:64], []).append((info.st_mtime_ns, info.st_blocks * 512, path))
-    used = 0
-    for pair in sorted(pairs.values(), key=max, reverse=True):
-        size = sum(item[1] for item in pair)
-        if len(pair) == 2 and used + size <= limit:
-            used += size
-        else:
-            for _, _, path in pair:
-                path.unlink(missing_ok=True)
-    return used
-
-
-def request_archive(visible=()):
-    event = "visible" if visible else "archive"
-    subprocess.Popen([sys.executable, "-m", "layer_core.previews", event, str(os.getppid()), *visible],
-                     cwd=APP, start_new_session=True, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            budget.publish(cover, date, thumb, atlas)
 
 
 def preference(cfg):
-    return cfg["preview_mode"], cfg["library"], cfg["cover_frame"]
+    return (cfg["preview_mode"], cfg["library"], cfg["cover_frame"], cfg["preview_style"],
+            cfg["preview_disk_mib"], cfg["preview_ram_mib"], cfg["preview_smart_scale"])
+
+
+def chronology(root, directory, frame):
+    # Existing releases used render times. Migrate once, before applying a new
+    # limit. New covers carry their recording's timestamp at publication.
+    marker = directory / ".capture-dates"
+    migrate = not marker.exists() and any(directory.glob("*.jpg"))
+    dates = {}
+    for path in projects(root):
+        try:
+            data, info = manifest(path)
+            date = created_ns(data.get("created"), info.st_mtime_ns)
+            dates[path] = date
+            if migrate:
+                entry = dict(stamp=stamp(info), videos=videos(data))
+                cover, _ = target(path, entry, directory, frame)
+                if cover and Path(cover).is_file():
+                    os.utime(cover, ns=(date, date), follow_symlinks=False)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RuntimeError):
+            continue
+    if not marker.exists():
+        marker.touch(mode=0o600, exist_ok=False)
+    return dates
 
 
 class Batch:
     def __init__(self, cfg, owner):
         self.settings = preference(cfg)
-        mode, library, self.frame = self.settings
+        mode, library, self.frame, style, disk, ram, smart = self.settings
+        self.disk = mode == "disk"
+        disk_limit = None if smart else disk * MIB
         self.root = Path(library).expanduser()
         self.owner = owner if mode == "menu" else None
         self.directory = directory = folder(mode, owner)
         self.pending = {}
-        self.urgent = {}
-        self.limit = (512 if mode == "disk" else 96) * 1024**2
+        self.scanned = False
+        self.gate = LoadGate(self.current)
+        self.gate.pause = GamePause(cfg)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if directory.is_symlink() or directory.stat().st_uid != os.getuid():
             raise OSError("Unsafe preview cache")
@@ -192,46 +374,82 @@ class Batch:
                 pid = stale.name.removeprefix("archive-menu-")
                 if pid.isdigit() and not Path("/proc", pid).exists() and not stale.is_symlink():
                     shutil.rmtree(stale, ignore_errors=True)
-        self.used = prune(directory, self.limit)
-        self.gate = LoadGate(self.current)
+        self.dates = None
+        if not (directory / ".capture-dates").exists():
+            self.dates = chronology(self.root, directory, self.frame)
+        self.budget = Budget(directory, disk_limit if self.disk else ram * MIB, style == "animated")
+        if self.disk:
+            disk_warning(self.budget.used, disk_limit, shutil.disk_usage(directory).free)
+        else:
+            WARNING.unlink(missing_ok=True)
+        # Apply reduced limits to the inactive cache too.
+        for other, limit in (("disk", disk_limit), ("ram", ram * MIB)):
+            path = folder(other, owner)
+            if path != directory and path.is_dir() and not path.is_symlink() and path.stat().st_uid == os.getuid():
+                if not (path / ".capture-dates").exists():
+                    chronology(self.root, path, self.frame)
+                Budget(path, limit, style == "animated").finish()
 
     def current(self):
-        return ((not self.owner or Path("/proc", str(self.owner)).exists())
-                and preference(load_settings(SETTINGS_FILE)) == self.settings)
+        if self.owner and not Path("/proc", str(self.owner)).exists():
+            return False
+        cfg = load_settings(SETTINGS_FILE)
+        self.gate.pause.update(cfg)
+        return preference(cfg) == self.settings
 
     def close(self):
         self.gate.gpu.close()
-        if self.used > self.limit:
-            prune(self.directory, self.limit)
+        if self.directory.is_dir():
+            self.budget.finish()
 
     def enqueue(self, event, arg, visible):
         if event in ("startup", "archive"):
-            if self.used < self.limit - 1024**2 and not self.pending:
-                self.pending = dict.fromkeys(sorted(projects(self.root)))
+            if self.scanned:
+                return
+            self.scanned = True
+            dates = self.dates if self.dates is not None else chronology(self.root, self.directory, self.frame)
+            self.dates = None
+            # The last entry is processed first. Keep any live window order
+            # ahead of the fallback order used before the archive opens.
+            queue = dict.fromkeys(sorted(dates, key=lambda p: (dates[p], p)))
+            for path in self.pending:
+                queue.pop(path, None)
+                queue[path] = None
+            self.pending = queue
             return
-        for name in reversed(visible if event == "visible" else [arg]):
+        if event == "ordered":
+            self.scanned = True
+        root = self.root.resolve()
+        for name in reversed(visible if event in ("ordered", "visible") else [arg]):
             path = Path(name)
-            if path.name == "project.katman" and path.resolve().is_relative_to(self.root.resolve()):
-                self.pending.pop(path, None)
-                self.urgent.pop(path, None)
-                self.urgent[path] = None
+            try:
+                if path.name == "project.katman" and path.resolve().is_relative_to(root):
+                    self.pending.pop(path, None)
+                    self.pending[path] = None
+            except (OSError, ValueError, RuntimeError):
+                continue
 
     def step(self):
-        if self.used >= self.limit - 1024**2:
-            self.pending.clear()  # Leave the last MiB for saves and visible rows.
-        if not self.urgent and not self.pending:
+        if not self.pending:
             return False
-        path, _ = (self.urgent or self.pending).popitem()
+        path, _ = self.pending.popitem()
         try:
-            self.gate.wait()
-            if shutil.disk_usage(self.directory).free < 16 * 1024**2:
+            free = shutil.disk_usage(self.directory).free
+            if self.disk and free < DISK_RESERVE:
+                disk_warning(self.budget.used, self.budget.limit, free)
                 return False
-            self.used += render(path, self.directory, self.frame, self.gate) or 0
-            if self.used > self.limit:
-                self.used = prune(self.directory, self.limit)
+            if free < 16 * MIB:
+                return False
+            before = self.budget.used
+            render(path, self.budget, self.frame, self.gate)
+            if self.disk and self.budget.used != before:
+                disk_warning(self.budget.used, self.budget.limit, free)
         except InterruptedError:
             self.pending.clear()
-            self.urgent.clear()
+        except CacheFull:
+            # Other rows may be newer even if the list is sorted by name.
+            if self.disk:
+                disk_warning(self.budget.used, self.budget.limit, shutil.disk_usage(self.directory).free)
         except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError, OverflowError,
                 subprocess.SubprocessError):
             pass  # A corrupt or removed recording must not stall the archive.
@@ -250,7 +468,7 @@ def run_queue():
                 cfg = load_settings(SETTINGS_FILE)
                 owner = None
                 if cfg["preview_mode"] == "menu":
-                    if event not in ("archive", "visible") or not Path("/proc", arg).exists():
+                    if event not in ("archive", "visible", "ordered") or not Path("/proc", arg).exists():
                         continue
                     owner = int(arg)
                 if not batch or batch.settings != preference(cfg) or batch.owner != owner:
@@ -266,7 +484,7 @@ def run_queue():
 
 
 def main(event, arg, *visible):
-    if event not in ("startup", "saved", "archive", "visible"):
+    if event not in ("startup", "saved", "archive", "visible", "ordered"):
         raise ValueError("Unknown preview request")
     if event in ("startup", "saved") and load_settings(SETTINGS_FILE)["preview_mode"] == "menu":
         return
@@ -292,4 +510,9 @@ def main(event, arg, *visible):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1] == "ordered":
+        order = json.load(sys.stdin)
+        if isinstance(order, list) and all(isinstance(path, str) for path in order):
+            main("ordered", sys.argv[2], *order)
+    else:
+        main(*sys.argv[1:])

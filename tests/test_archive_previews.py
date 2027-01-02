@@ -141,3 +141,20 @@ with patch.object(previews.LoadGate, "check", idle):
         self.video.write_bytes(b"broken")
         self.worker("saved", self.project)
         self.assertEqual(len(list(self.disk.glob("*.jpg"))), 2)
+
+    def test_still_has_no_sheet_and_switching_reuses_cover(self):
+        self.clip(2)
+        cfg = json.loads(self.config.read_text())
+        cfg["preview_style"] = "still"
+        self.config.write_text(json.dumps(cfg))
+        self.worker("saved", self.project)
+        cover, = self.disk.glob("*.jpg")
+        self.assertFalse(cover.name.endswith(".sheet.jpg"))
+        inode = cover.stat().st_ino
+        self.set_mode("disk")
+        self.worker("startup")
+        self.assertTrue(cover.with_suffix(".sheet.jpg").exists())
+        self.assertEqual(cover.stat().st_ino, inode)
+        self.config.write_text(json.dumps(cfg))
+        self.worker("startup")
+        self.assertEqual(list(self.disk.glob("*.jpg")), [cover])
