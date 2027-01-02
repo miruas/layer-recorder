@@ -12,6 +12,7 @@ The default file is `${XDG_CONFIG_HOME:-~/.config}/katman/settings.json`. `LAYER
 | `recording_layout` | `application` | Parent folders for new sessions. Choose `flat`, `application`, `date` or `application-date`. |
 | `export_layout` | `flat` | Same choices, applied independently to exports using the recording date. |
 | `group_by_app` | `true` | Include application groups in the archive filter. |
+| `preview_mode` | `disk` | Archive previews. Choose `disk`, `ram` or `menu`. |
 | `cover_frame` | `first` | Use `first` or `last` for small JPEG previews. |
 | `application_profiles` | `{}` | Per-app FPS, video bitrate and replay on focus. |
 | `mic_denoise` | `false` | Apply noise reduction to microphone tracks on first import. |
@@ -49,6 +50,20 @@ layer config init --profile intel
 `init` refuses to replace an existing file. To start from an example, copy it to your own configuration directory only after checking existing preferences. Reinstalling never replaces settings. Native common preferences preserve advanced keys.
 
 Capture changes apply on the next engine start. Save an ordinary recording and any desired replay before restarting the service. A fresh ring fills from that point; saved projects remain unchanged.
+
+## Archive previews
+
+In **Folders… → Previews**, choose when Layer prepares the cover and the 20 frames used when you move the pointer across it. **List with covers** shows them. The editor’s playback resolution and frame rate are separate settings.
+
+| Option | When previews are prepared | Where they live |
+| --- | --- | --- |
+| After saving · Disk (`disk`, default) | After saving a recording or replay. Missing previews are filled in at startup. | `$XDG_CACHE_HOME/katman/archive-previews-v1` (normally under `~/.cache`), up to 512 MiB |
+| At startup · RAM (`ram`) | When the Layer recorder starts and when new clips are saved | Session runtime directory, up to 96 MiB |
+| On archive open · RAM (`menu`) | Only after you open the archive. Expect a wait each time you launch the app. | Window-specific runtime cache, up to 96 MiB |
+
+The RAM modes use the Linux user runtime directory (normally tmpfs), with a fallback to `/dev/shm` when XDG_RUNTIME_DIR is unset. Switching modes leaves existing disk previews available if you switch back. You can remove the disk preview directory while Layer is closed. Original media and project files are separate.
+
+One low-priority worker decodes on the CPU. It checks system CPU usage, available memory and GPU utilization where exposed by DRM or NVIDIA NVML. At 90% CPU or GPU load, or below 768 MiB available memory, it defers new work and pauses an active decode. It waits for two samples below 82% with enough memory to resume. If no GPU counters are available, CPU and memory checks still apply. Visible rows and new saves take priority over older clips. Long recordings use nearby keyframes so the worker can skip most of the video.
 
 ## Memory and storage
 

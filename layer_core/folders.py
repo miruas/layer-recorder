@@ -97,6 +97,8 @@ def organize(settings_file, command):
     options = {"recording_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "export_layout": dict(zip(LAYOUT_NAMES, LAYOUTS)),
                "group_by_app": {"Group by app": True, "Hide app groups": False},
+               "preview_mode": {"After saving · Disk": "disk", "At startup · RAM": "ram",
+                                "On archive open · RAM": "menu"},
                "cover_frame": {"First frame": "first", "Last frame": "last"}}
     if key in options:
         return update_setting(settings_file, key, options[key][value])

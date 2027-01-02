@@ -8,7 +8,9 @@ import re
 from pathlib import Path
 
 LAYOUTS = ('flat', 'application', 'date', 'application-date')
+PREVIEW_MODES = ('disk', 'ram', 'menu')
 DEFAULTS = {
+    'preview_mode': 'disk',
     'application_profiles': {}, 'mic_denoise': False, 'mic_normalize': False,
     'recording_cache': '', 'exports': '~/Videos/Layer Exports', 'recording_layout': 'application',
     'export_layout': 'flat', 'group_by_app': True, 'cover_frame': 'first',
@@ -214,6 +216,8 @@ def validate_config(values):
     for key in ('recording_layout', 'export_layout'):
         if result[key] not in LAYOUTS:
             raise ValueError(f'Invalid {key}.')
+    if result['preview_mode'] not in PREVIEW_MODES:
+        raise ValueError('Choose disk, ram or menu for preview_mode.')
     if result['cover_frame'] not in ('first', 'last'):
         raise ValueError('Choose the first or last frame.')
     cache = result["recording_cache"]

@@ -13,6 +13,7 @@ def upgrade_cached_patch(source, patch):
     """Recognize an older released patch and keep any unrelated local edits."""
     known = {
         "concat-layer.patch": [
+            ("78dc026570dee9b5deb7be2f1bcf8842376aa9a3", "4abf57da92cdced035c35f477c6e600388257fb002ee44a7b7b721ae476fa8d1"),
             ("v0.8.6", "96692b62ca0a05c22b1da1570c2fc39c57485f7e777a26dcb90c3831d48e909f"),
             ("12ccca739515c539c6ab4464463e2184889faf1e", "8a36dea84011ff55ce747518f91d208c47aa7e5b17cc801f76a10f29aff7a6cc"),
             ("dfeca16fc0f2659dbed5a58a1172414b84ad3816", "467dd5f856077efd0af82b21a24e89b96be619c84f34995e6425fe09c7f657f1"),

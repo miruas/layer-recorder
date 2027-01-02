@@ -133,10 +133,31 @@ pub struct Recorder {
     gsr_mode: &'static str,
     gsr_recording: bool,
 }
+// Never wait for preview decoding on the recorder loop. The worker serializes
+// and coalesces requests across recorder and archive processes.
+fn schedule_previews(root: &Path, event: &str, project: &str) {
+    use std::process::{Command, Stdio};
+    let python = std::env::var_os("LAYER_PYTHON").unwrap_or_else(|| "python3".into());
+    let mut worker = Command::new(python);
+    worker.args(["-m", "layer_core.previews", event, project])
+        .current_dir(root)
+        .env("PYTHONPATH", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    let _ = thread::Builder::new().name("preview-queue".into()).spawn(move || {
+        if let Err(err) = worker.status() {
+            eprintln!("Could not start Layer previews: {err}");
+        }
+    });
+}
+
 impl Recorder {
     pub fn new(root: &Path, cache: PathBuf) -> Result<Self> {
         let mut platform = Platform::new(root)?;
         let config = platform.call("settings")?;
+        if config["preview_mode"] != "menu" {
+            schedule_previews(root, "startup", "");
+        }
         Ok(Self {
             disk_batch: None,
             running: false,
@@ -1091,6 +1112,9 @@ impl Recorder {
         drop(scratch);
         let path = path.to_string_lossy().into_owned();
         self.last_project = Some(path.clone());
+        if cfg["preview_mode"] != "menu" {
+            schedule_previews(&self.application_root, "saved", &path);
+        }
         Ok(path)
     }
 }

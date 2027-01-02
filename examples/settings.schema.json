@@ -27,6 +27,7 @@
     "recording_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "application"},
     "export_layout": {"type": "string", "enum": ["flat", "application", "date", "application-date"], "default": "flat"},
     "group_by_app": {"type": "boolean", "default": true},
+    "preview_mode": {"type": "string", "enum": ["disk", "ram", "menu"], "default": "disk"},
     "cover_frame": {"type": "string", "enum": ["first", "last"], "default": "first"},
     "fps": {
       "type": "integer",

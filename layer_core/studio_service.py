@@ -13,8 +13,8 @@ from pathlib import Path
 
 from .common import CACHE, SETTINGS_FILE, atomic_json, load_project, request, settings
 from .concat_bridge import prepare
-from .configuration import DEFAULTS, LAYOUTS, load_settings
-from . import folders, recovery, export_queue, profiles
+from .configuration import DEFAULTS, LAYOUTS, PREVIEW_MODES, load_settings
+from . import folders, recovery, export_queue, profiles, previews
 
 
 def valid_entry(entry):
@@ -48,22 +48,18 @@ def recordings():
     except (ValueError, OSError):
         pass
     result = []
-    for directory, dirs, files in os.walk(library):
-        if len(Path(directory).relative_to(library).parts) >= 4:
-            dirs.clear()
-        dirs[:] = [name for name in dirs if not name.startswith(".")]
-        if "project.katman" not in files:
-            continue
-        path = Path(directory) / "project.katman"
+    preview_dir = previews.folder(cfg["preview_mode"], os.getppid())
+    for path in previews.projects(library):
         try:
             st = path.lstat()
             if st.st_size > 32 * 1024 * 1024 or not stat.S_ISREG(st.st_mode):
                 continue
-            stamp = [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+            stamp = previews.stamp(st)
             key = str(path.absolute())
             entry = old.get(key)
-            if not isinstance(entry, dict) or entry.get("stamp") != stamp or not valid_entry(entry) or (
-                    order == "Largest" and not isinstance(entry.get("media_files"), list)):
+            if (not isinstance(entry, dict) or entry.get("stamp") != stamp or not valid_entry(entry)
+                    or not isinstance(entry.get("videos"), list)
+                    or (order == "Largest" and not isinstance(entry.get("media_files"), list))):
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or data.get("format") != "katman" or data.get("version") != 1:
                     continue
@@ -72,7 +68,7 @@ def recordings():
                 created = data.get("created")
                 name = data.get("name")
                 audio = sum(source["type"] == "audio" for source in data["sources"])
-                entry = dict(stamp=stamp, ref=folders.reference(path, data),
+                entry = dict(stamp=stamp, videos=previews.videos(data), ref=folders.reference(path, data),
                              application=folders.application(data), seconds=seconds,
                              name=name if isinstance(name, str) and name else path.parent.name,
                              created=created if isinstance(created, str) else "",
@@ -106,6 +102,8 @@ def recordings():
                     except (OSError, ValueError, RuntimeError, TypeError):
                         continue
                 row.update(size=total, details=f"{total / 2**20:.1f} MiB · {row['details']}")
+            row["cover_path"], _ = previews.target(path, entry, preview_dir, cfg["cover_frame"])
+            row.pop("videos", None)
             row.pop("media_files", None)
             result.append(row)
         except (OSError, KeyError, ValueError, TypeError, OverflowError):
@@ -139,7 +137,8 @@ def recordings():
             "collections": [folders.UNFILED, *names],
             "exports": str(Path(cfg["exports"]).expanduser()),
             "layouts": [LAYOUTS.index(cfg["recording_layout"]), LAYOUTS.index(cfg["export_layout"]),
-                        int(not cfg["group_by_app"]), int(cfg["cover_frame"] == "last")]}
+                        int(not cfg["group_by_app"]), int(cfg["cover_frame"] == "last"),
+                        PREVIEW_MODES.index(cfg["preview_mode"])]}
 
 
 def set_library(path):
@@ -155,7 +154,7 @@ def set_library(path):
 
 
 def recording_cover(project):
-    """Decode only the opening frame or a short, downscaled tail."""
+    """Compatibility endpoint for pre-contact-sheet editors."""
     project = Path(project)
     if not project.is_file() or project.stat().st_size > 32 * 1024 * 1024:
         return None
@@ -169,7 +168,10 @@ def recording_cover(project):
         return None
 
     stat = media.stat()
-    last = load_settings(SETTINGS_FILE).get("cover_frame") == "last"
+    cfg = load_settings(SETTINGS_FILE)
+    last = cfg.get("cover_frame") == "last"
+    if cfg.get("preview_mode", "disk") != "disk":
+        return None
     fingerprint = (last, str(media), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     key = hashlib.sha256(os.fsencode(repr(fingerprint))).hexdigest()
     folder = CACHE / "archive-covers-v2"
@@ -264,6 +266,9 @@ def main():
     operation, *args = sys.argv[1:]
     if operation == "recordings" and not args:
         output = recordings()
+    elif operation == "visible" and 1 <= len(args) <= 32:
+        previews.request_archive(args)
+        output = ""
     elif operation == "cover" and len(args) == 1:
         output = recording_cover(args[0])
     elif operation == "covers" and 1 <= len(args) <= 4:
@@ -314,6 +319,12 @@ def main():
         output = ""
     else:
         raise ValueError("Unsupported Layer action.")
+    if (isinstance(output, dict) and "rows" in output
+            and any(row["cover_path"] and not Path(row["cover_path"]).is_file() for row in output["rows"])):
+        try:
+            previews.request_archive()
+        except OSError:
+            pass  # The archive remains usable if the cache is unavailable.
     print(json.dumps(output, ensure_ascii=False))
 
 
